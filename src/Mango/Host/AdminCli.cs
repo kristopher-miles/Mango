@@ -48,8 +48,6 @@ internal static class AdminCli
             }
             if (args.Length == 0)
                 throw new ArgumentException("Choose a command. Run Mango admin --help.");
-            if (OperatingSystem.IsMacOS() && target is null)
-                throw new ArgumentException("Specify the Tailscale address of the Mango node with --target.");
 
             directory ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Mango");
             var state = new AdminCliSession(target?.GetLeftPart(UriPartial.Authority) ?? ("local:" + directory));
