@@ -173,8 +173,8 @@ internal sealed partial class PeerNetwork
     {
         if (choice is { } policy && !Enum.IsDefined(policy) || role is { } preferred && !Enum.IsDefined(preferred))
             throw new PeerFailure(400, "Choose a local role and benchmark policy.");
-        if (OperatingSystem.IsLinux() && role == LocalRole.Contributor)
-            throw new PeerFailure(400, "Linux nodes must use the leech role.");
+        if (!LocalSettings.ContributionSupported && role == LocalRole.Contributor)
+            throw new PeerFailure(400, "This platform supports only the leech role.");
     }
 
     private async Task SaveEnrollmentPreferencesAsync(BenchmarkPolicy? choice, LocalRole? role, CancellationToken cancellation)

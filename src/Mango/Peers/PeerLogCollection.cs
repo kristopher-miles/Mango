@@ -127,7 +127,7 @@ internal sealed partial class PeerNetwork
                 var today = Today(zone);
                 var next = LogWindowFor(today, zone).End;
                 var wait = next - clock.GetUtcNow();
-                if (wait > TimeSpan.Zero && await logSchedule.WaitAsync(wait, cancellation))
+                if (wait > TimeSpan.Zero && await WaitForWakeAsync(logSchedule, wait, cancellation))
                     continue;
                 await Logs.PrepareAsync(cancellation);
                 if (Logs.Configuration.Policy.TimeZone == zone && Today(zone) > today)

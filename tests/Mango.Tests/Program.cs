@@ -60,6 +60,11 @@ try
         await ColdRouteChecks.RunAsync(directory);
         return;
     }
+    if (args is ["--leech-idle-checks"])
+    {
+        await PeerChecks.CheckLeechIdleAsync(directory);
+        return;
+    }
     if (args is ["--qualify-release", var executable])
     {
         await PeerChecks.QualifyReleaseAsync(directory, Path.GetFullPath(executable));

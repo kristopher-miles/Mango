@@ -132,8 +132,8 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
     public async Task InitializeAsync()
     {
         await store.LoadAsync(ProviderSettings.Empty);
-        if (OperatingSystem.IsLinux() && store.Value.Endpoints.Length != 0)
-            throw new InvalidDataException("Linux leech nodes cannot load local providers.");
+        if (!LocalSettings.ContributionSupported && store.Value.Endpoints.Length != 0)
+            throw new InvalidDataException("Leech-only platforms cannot load local providers.");
         foreach (var endpoint in store.Value.Endpoints)
             adapters[endpoint.Id] = CreateAdapter(endpoint);
         Publish();
@@ -196,8 +196,8 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
     public async Task<EndpointStatus> ConfigureAsync(EndpointUpdate input, CancellationToken cancellation, Guid? registration = null,
         bool automatic = false)
     {
-        if (OperatingSystem.IsLinux())
-            throw new ProviderFailure(409, "Linux leech nodes cannot configure local providers.");
+        if (!LocalSettings.ContributionSupported)
+            throw new ProviderFailure(409, "Leech-only platforms cannot configure local providers.");
         await EnterConfigurationAsync(automatic, cancellation);
         try
         {

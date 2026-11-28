@@ -12,18 +12,13 @@ namespace Mango;
 
 internal static class Program
 {
-    private const string Usage = "Mango options: --headless, --background (Windows), --quit, --url, --data-dir <path>, --port <0-65535>, --peer-port <1-65535>, --pair <code> or --join <peer-address> <network-id>, with optional --name <node-name>.";
+    private const string Usage = "Mango options: --headless, --background (Windows), --quit, --url, --data-dir <path>, --port <0-65535>, --peer-port <1-65535>, --pair <code|-> or --join <peer-address> <network-id>, with optional --name <node-name>.";
 
     [STAThread]
     public static int Main(string[] args)
     {
         if (args is ["admin", .. var adminArguments])
             return AdminCli.RunAsync(adminArguments).GetAwaiter().GetResult();
-        if (OperatingSystem.IsMacOS())
-        {
-            Console.Error.WriteLine("This build supports Mango admin commands on macOS.");
-            return 2;
-        }
         if (OperatingSystem.IsWindows() && args.FirstOrDefault() == WindowsJob.StarterArgument)
             return WindowsJob.StartChildAsync(args).GetAwaiter().GetResult();
         if (args is ["--help"])
@@ -57,7 +52,7 @@ internal static class Program
                 return 0;
             }
 
-            if (OperatingSystem.IsLinux())
+            if (!OperatingSystem.IsWindows())
             {
                 const UnixFileMode privateDirectory = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
                 Directory.CreateDirectory(directory, privateDirectory);
@@ -185,7 +180,7 @@ internal static class Program
                 control.GetAwaiter().GetResult();
             if (options.UpdateReady is { } nonce)
             {
-                if (OperatingSystem.IsLinux() && portUnavailable)
+                if (!OperatingSystem.IsWindows() && portUnavailable)
                     throw new IOException("The updated Mango build could not bind a service port.");
                 var ready = UpdateInstall.ReadyPath(directory, nonce);
                 File.WriteAllText(ready + ".tmp", MangoRelease.Current.Version);
@@ -326,7 +321,7 @@ internal static class Program
                         index += 2;
                         break;
                     case "--pair" when joinAddress is null && index + 1 < args.Length &&
-                        PairingCode.Parse(args[index + 1]) is { } pairing:
+                        PairingCode.Parse(args[index + 1] == "-" ? ReadSecret("Mango pairing code: ") : args[index + 1]) is { } pairing:
                         joinAddress = pairing.Target.GetLeftPart(UriPartial.Authority);
                         network = pairing.Network;
                         pairingSecret = pairing.Secret;

@@ -15,6 +15,7 @@ internal static partial class PeerChecks
 {
     public static async Task QualifyReleaseAsync(string root, string executable)
     {
+        await CheckLeechIdleAsync(root);
         var tailnet = await Tailnet.ReadAsync(new CancellationTokenSource(TimeSpan.FromSeconds(8)).Token);
         var address = tailnet.LocalAddresses.FirstOrDefault(item => item.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
             ?? throw new InvalidOperationException("Release qualification requires the Windows Tailscale IPv4 interface.");
@@ -103,25 +104,6 @@ internal static partial class PeerChecks
             var inference = origin + "/v1/chat/completions";
             async Task Send() => await Request(http, HttpMethod.Post, inference, knownKey, body);
             await Send();
-            await Task.Delay(TimeSpan.FromSeconds(3));
-            calls.Clear();
-
-            host.Refresh();
-            var startCpu = host.TotalProcessorTime;
-            var peak = host.WorkingSet64;
-            var interval = Stopwatch.StartNew();
-            Console.WriteLine("Beginning 15 minutes of packaged Mango idle with 20 peers and 100 deployments. The browser is closed.");
-            while (interval.Elapsed < TimeSpan.FromMinutes(15))
-            {
-                await Task.Delay(TimeSpan.FromSeconds(5));
-                host.Refresh();
-                peak = Math.Max(peak, host.WorkingSet64);
-            }
-            var cpu = (host.TotalProcessorTime - startCpu).TotalMilliseconds * 100 / interval.Elapsed.TotalMilliseconds;
-            var idleCalls = calls.Values.Sum();
-            Console.WriteLine($"Idle seconds={interval.Elapsed.TotalSeconds:F1}, CPU per core={cpu:F4}%, peak resident={peak / 1048576d:F1} MiB, peer HTTP calls={idleCalls}.");
-            Check(cpu < 1 && peak <= 150 * 1048576 && idleCalls == 0, "installed idle targets at the metadata envelope");
-
             calls.Clear();
             var overhead = new double[100];
             var total = new double[100];

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text.Json.Serialization;
 using Mango.Peers;
+using Mango.Host;
 using Mango.Logging;
 using Mango.Resources;
 using Microsoft.AspNetCore.Http.Features;
@@ -13,7 +14,7 @@ internal static class ProviderRoutes
     {
         local.MapGet("/providers", () => providers.View);
         MapInference(app, peers);
-        if (OperatingSystem.IsLinux())
+        if (!LocalSettings.ContributionSupported)
             return;
         local.MapPut("/providers", (EndpointUpdate update, HttpContext context) =>
             HandleAsync(context, async cancellation => await context.Response.WriteAsJsonAsync(

@@ -106,7 +106,7 @@ internal sealed class SnapshotFile<T>(string path, Func<T, string?> validate) wh
         {
             Mode = FileMode.Create, Access = FileAccess.Write, Share = FileShare.None, Options = FileOptions.Asynchronous
         };
-        if (OperatingSystem.IsLinux())
+        if (!OperatingSystem.IsWindows())
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         await using (var stream = new FileStream(pending, options))
         {

@@ -1,16 +1,18 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
-    <TargetFramework Condition="'$(MangoLinux)' != 'true'">net10.0-windows</TargetFramework>
-    <TargetFramework Condition="'$(MangoLinux)' == 'true'">net10.0</TargetFramework>
-    <OutputType Condition="'$(MangoLinux)' != 'true' and '$(MangoConsole)' != 'true'">WinExe</OutputType>
-    <UseWindowsForms Condition="'$(MangoLinux)' != 'true'">true</UseWindowsForms>
+    <MangoPortable Condition="'$(MangoLinux)' == 'true'">true</MangoPortable>
+    <TargetFramework Condition="'$(MangoPortable)' != 'true'">net10.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(MangoPortable)' == 'true'">net10.0</TargetFramework>
+    <OutputType Condition="'$(MangoPortable)' != 'true' and '$(MangoConsole)' != 'true'">WinExe</OutputType>
+    <UseWindowsForms Condition="'$(MangoPortable)' != 'true'">true</UseWindowsForms>
+    <ServerGarbageCollection Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx-'))">false</ServerGarbageCollection>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Version>0.0.1</Version>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
-  <ItemGroup Condition="'$(MangoLinux)' == 'true'">
+  <ItemGroup Condition="'$(MangoPortable)' == 'true'">
     <Compile Remove="Host/Tray.cs" />
   </ItemGroup>
   <ItemGroup>

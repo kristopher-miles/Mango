@@ -8,7 +8,7 @@ internal sealed class InstanceControl(string directory)
 {
     private readonly string lockPath = Path.Combine(directory, "host.lock");
     private readonly string pipeName =
-        (OperatingSystem.IsLinux() ? "/tmp/CoreFxPipe_Mango-" : "Mango-") +
+        (OperatingSystem.IsWindows() ? "Mango-" : "/tmp/CoreFxPipe_Mango-") +
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
             OperatingSystem.IsWindows() ? directory.ToUpperInvariant() : directory)));
 
@@ -19,7 +19,8 @@ internal sealed class InstanceControl(string directory)
             return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
         }
         catch (IOException error) when ((error.HResult & 0xffff) is 32 or 33 ||
-            OperatingSystem.IsLinux() && (error.HResult & 0xffff) == 11)
+            OperatingSystem.IsLinux() && (error.HResult & 0xffff) == 11 ||
+            OperatingSystem.IsMacOS() && (error.HResult & 0xffff) == 35)
         {
             return null;
         }

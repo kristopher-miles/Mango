@@ -202,12 +202,13 @@ internal static class ProviderRecoveryChecks
         Check(condition(), description);
     }
 
-    private sealed class MaintenanceClock : TimeProvider
+    internal sealed class MaintenanceClock : TimeProvider
     {
         private readonly object gate = new();
         private readonly List<OneShot> timers = [];
         private long ticks;
 
+        public override DateTimeOffset GetUtcNow() => DateTimeOffset.UnixEpoch.AddDays(21000).AddTicks(GetTimestamp());
         public override long TimestampFrequency => TimeSpan.TicksPerSecond;
         public override long GetTimestamp() { lock (gate) return ticks; }
         public bool HasTimers { get { lock (gate) return timers.Count != 0; } }

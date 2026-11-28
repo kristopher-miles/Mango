@@ -39,6 +39,7 @@ internal sealed class ManagedUpdates : IDisposable
         feed = new(http, UpdateFeed.ReadPublisher(), installer.Platform);
         status = installer.Available ? "Ready to check GitHub for updates." : OperatingSystem.IsLinux()
             ? "Automatic installation requires the managed systemd launcher."
+            : OperatingSystem.IsMacOS() ? "Install macOS builds manually."
             : "Automatic installation requires an extracted Windows x64 package.";
         try
         {

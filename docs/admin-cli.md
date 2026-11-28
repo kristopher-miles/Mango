@@ -1,8 +1,8 @@
 # Manage a Mango node from the terminal
 
-Use `Mango admin` on Linux or `Mango.Cli.exe admin` from the Windows package. `Mango admin --help` lists the commands. You can run the CLI from any computer on the same tailnet with permission to reach the target's Mango port. The target must be enrolled and running a Mango build that supports the CLI.
+Use `Mango admin` on Linux and macOS or `Mango.Cli.exe admin` from the Windows package. `Mango admin --help` lists the commands. You can run the CLI from any computer on the same tailnet with permission to reach the target's Mango port. The target must be enrolled and running a Mango build that supports the CLI.
 
-For an Apple silicon CLI build, run `dotnet publish src/Mango/Mango.csproj -p:MangoLinux=true -c Release -r osx-arm64 --self-contained -o out/osx-arm64` and use `Mango admin --target ADDRESS`. Install and connect the [Tailscale macOS client](https://tailscale.com/docs/reference/tailscale-cli?tab=macos).
+For macOS build and installation instructions, see [macOS leech node](macos-install.md). The same binary supports the remote CLI via `Mango admin --target ADDRESS`.
 
 ## Get a login code
 

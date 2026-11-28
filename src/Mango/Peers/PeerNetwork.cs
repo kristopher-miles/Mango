@@ -178,7 +178,7 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
             await ReconcileAsync(cancellation, gate: true);
             for (var retry = 0; !Ready && retry < 3; retry++)
             {
-                await Task.Delay(TimeSpan.FromSeconds(2 << retry), cancellation);
+                await Task.Delay(TimeSpan.FromSeconds(2 << retry), clock, cancellation);
                 await ReconcileAsync(cancellation, gate: true);
             }
             QueueCatalog();
@@ -188,7 +188,7 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
             {
                 var delay = daily - clock.GetUtcNow();
                 if (delay > TimeSpan.Zero)
-                    await wake.WaitAsync(delay, cancellation);
+                    await WaitForWakeAsync(wake, delay, cancellation);
                 try
                 {
                     if (Interlocked.Exchange(ref reconcileTransport, 0) != 0 || clock.GetUtcNow() >= daily)
@@ -221,6 +221,16 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
         }
     }
 
+    private async Task<bool> WaitForWakeAsync(SemaphoreSlim signal, TimeSpan delay, CancellationToken cancellation)
+    {
+        if (time is null)
+            return await signal.WaitAsync(delay, cancellation);
+        using var timeout = new CancellationTokenSource(delay, clock);
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(cancellation, timeout.Token);
+        try { await signal.WaitAsync(wait.Token); return true; }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { return false; }
+    }
+
     private DateTimeOffset NextDaily() => clock.GetUtcNow().AddHours(24).AddMinutes(-Random.Shared.Next(0, 31));
 
     private void AddressChanged(object? sender, EventArgs args) => QueueTransportRefresh();
@@ -238,8 +248,8 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
             while (!cancellation.IsCancellationRequested)
             {
                 var interval = bound.Length == 0 || listenerError is not null
-                    ? TimeSpan.FromSeconds(3) : healthyTransportPollInterval ?? TimeSpan.FromMinutes(1);
-                var addressEvent = !refreshImmediately && await transportWake.WaitAsync(interval, cancellation);
+                    ? TimeSpan.FromSeconds(3) : healthyTransportPollInterval ?? TimeSpan.FromMinutes(OperatingSystem.IsMacOS() ? 5 : 1);
+                var addressEvent = !refreshImmediately && await WaitForWakeAsync(transportWake, interval, cancellation);
                 refreshImmediately = false;
                 try
                 {
@@ -390,16 +400,19 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
         finally { writer.Release(); }
     }
 
+    private static string UnixMembershipPrefix => OperatingSystem.IsLinux() ? "linux:" : "macos:";
+
     private LocalMembership ProtectMembership(Guid node, string device, string token, Guid? network = null, string? issuer = null) =>
-        new(node, device, OperatingSystem.IsLinux() ? "linux:" + token : WindowsSecrets.Protect(token, credentialContext), network, issuer);
+        new(node, device, OperatingSystem.IsWindows() ? WindowsSecrets.Protect(token, credentialContext) : UnixMembershipPrefix + token, network, issuer);
 
     private string OpenMembershipSecret(string value)
     {
-        if (!OperatingSystem.IsLinux())
+        if (OperatingSystem.IsWindows())
             return WindowsSecrets.Open(value, credentialContext);
-        // shortcut: Linux relies on the private state directory, add a platform key store when one is available on all target hosts.
-        return value.StartsWith("linux:", StringComparison.Ordinal) && PeerCredentials.IsSecret(value[6..])
-            ? value[6..] : throw new CryptographicException("Invalid Linux membership credential.");
+        // shortcut: Unix hosts rely on the private state directory; revisit when adopting platform key stores.
+        var prefix = UnixMembershipPrefix;
+        return value.StartsWith(prefix, StringComparison.Ordinal) && PeerCredentials.IsSecret(value[prefix.Length..])
+            ? value[prefix.Length..] : throw new CryptographicException("Invalid local membership credential.");
     }
 
     private Revision Next(PeerSnapshot current, Guid node) => current.Next(node, clock.GetUtcNow().ToUnixTimeMilliseconds());
