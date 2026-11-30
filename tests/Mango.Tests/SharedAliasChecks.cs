@@ -188,6 +188,8 @@ internal static partial class PeerChecks
         Check(calls.Values.All(call => call.Task.IsCompletedSuccessfully), "all provider calls settle");
 
         // Keep the stale catalog visible at ingress while the other enrolled listener is down.
+        var restartNode = large.Network.Snapshot.Self!.Id;
+        var previousEpoch = small.Network.Snapshot.Records.Catalogs.Single(catalog => catalog.Node == restartNode).SchedulingEpoch;
         var largePort = new Uri(large.TailAddress).Port;
         await large.DisposeAsync();
         var outageStart = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -209,6 +211,12 @@ internal static partial class PeerChecks
         Check((await Task.WhenAll(outageLeft, outageRight)).All(response => Served(response) == smallId),
             "both outage requests finish on the surviving worker");
         await using var restored = await Host.StartAsync(Path.Combine(root, "alias-large"), status, largePort);
+        // Peer readiness can precede publication of the restarted worker's serving catalog.
+        await Eventually(() => small.Network.Snapshot.Records.Catalogs.Any(catalog =>
+            catalog.Node == restartNode && catalog.Role == LocalRole.Contributor &&
+            catalog.SchedulingEpoch is not null && catalog.SchedulingEpoch != previousEpoch &&
+            catalog.Models.Any(model => model.EffectiveAlias == alias && model.Loaded && model.LocallyAvailable == true)),
+            "the ingress sees the restarted worker's fresh eligible alias");
         await CheckSplit(small, "fresh requests after listener restart");
 
         async Task<HttpResponseMessage> OpenStream(string prompt, Host ingress)
