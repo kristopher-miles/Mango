@@ -95,3 +95,7 @@ See [Recorded decisions](09-recorded-decisions.md) for the questionnaire and the
 ## WebUI repair acceptance, 2026-11-14
 
 The owner-requested interface repair adds UI-09–UI-12. The detailed scenarios and critique traceability are [A01–A17 in the repair plan](../plan/09-webui-redesign.md#acceptance-checks): exclusive routing, responsive layout, no Save controls, concurrent automatic persistence, automatic setup unlock, authority lifecycle, local ownership, direct Serving workflows, consent and calibration, honest telemetry, logging/key/public boundaries, accessibility, brand, packaging and end-to-end node provisioning. Hardware and browser evidence must distinguish exercised behavior from remaining checks.
+
+## Served context persistence regression
+
+Synthetic providers must verify that first profiling and ordinary loads record actual served context; idle unload and restart retain matching observations; a subsequent load refreshes the limit and unknown loaded context clears the old observation. Provider version, deployment artifact, endpoint and effective Mango load configuration changes invalidate reuse. Saved observations include the native load configuration fingerprint and never use architectural maxima or benchmark qualification as served capacity. Cold pooled aliases publish known capacity; per-input capacity belongs to deployments supporting that input. Existing provider validation, idle release and ordinary cold routing remain in force. Idle checks use simulated time.

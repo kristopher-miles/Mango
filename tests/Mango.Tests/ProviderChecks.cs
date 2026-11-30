@@ -59,10 +59,10 @@ internal static class ProviderChecks
         Check(catalogue.GetProperty("context_size").GetInt32() == 262144 &&
             catalogue.GetProperty("capabilities").EnumerateArray().Any(value => value.GetString() == "vision"),
             "catalogue preserves observed loaded context and vision");
-        foreach (var models in new[] { new[] { observed with { Loaded = false } },
-            new[] { observed, observed with { Context = null } } })
-            Check(!JsonSerializer.SerializeToElement(PeerNetwork.DescribeModel("fixture", models))
-                .TryGetProperty("context_size", out _), "unknown serving context is omitted from the catalogue");
+        Check(JsonSerializer.SerializeToElement(PeerNetwork.DescribeModel("fixture", [observed with { Loaded = false }]))
+            .GetProperty("context_size").GetInt32() == 262144, "known cold serving context is advertised");
+        Check(!JsonSerializer.SerializeToElement(PeerNetwork.DescribeModel("fixture", [observed, observed with { Context = null }]))
+            .TryGetProperty("context_size", out _), "unknown serving context is omitted for an unpooled identifier");
         var endpoint = new ProviderEndpoint(Guid.NewGuid(), ProviderProfile.UnslothStudio, ProviderMode.Managed,
             "http://127.0.0.1:8888", ProviderSecrets.Protect(NativeSecret), null, null);
         Check(endpoint.ProtectedToken != NativeSecret && ProviderSecrets.Open(endpoint.ProtectedToken!) == NativeSecret,

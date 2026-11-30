@@ -40,6 +40,12 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         bool AllocationFailed = false, bool CredentialNeeded = false, bool ConnectionRefused = false);
 
     private readonly SnapshotFile<ProviderSettings> store = new(Path.Combine(directory, "providers.json"), Validate);
+    private sealed record ServedCapacity(string Identity, int Context, string[] LoadConfigurations);
+    private readonly SnapshotFile<Dictionary<string, ServedCapacity>> capacities = new(
+        Path.Combine(directory, "served-context.json"), values => values.Count <= ProviderLimits.MaxEndpoints * ProviderLimits.MaxModels &&
+            values.All(pair => pair.Key.Length == 64 && pair.Value is { Identity.Length: 64, Context: > 0 and <= ProviderLimits.MaxContext,
+                LoadConfigurations.Length: > 0 } && pair.Value.LoadConfigurations.All(value => value.Length == 64))
+            ? null : "Invalid served context observations.");
     private readonly HttpClient http = new(new SocketsHttpHandler
     {
         AllowAutoRedirect = false,
@@ -132,6 +138,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
     public async Task InitializeAsync()
     {
         await store.LoadAsync(ProviderSettings.Empty);
+        await capacities.LoadAsync([]);
         if (!LocalSettings.ContributionSupported && store.Value.Endpoints.Length != 0)
             throw new InvalidDataException("Leech-only platforms cannot load local providers.");
         foreach (var endpoint in store.Value.Endpoints)
@@ -316,6 +323,8 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
             RequireCompatibleAlias(model with { Options = updated }, View.Models);
             if (ModelServing.Of(model.Options) != ModelServing.Of(updated) && WorkInProgress(model.EndpointId))
                 throw new ProviderFailure(423, "Wait for work on this provider to settle before changing its serving limits.");
+            if (model.Options.ServedContext != updated.ServedContext)
+                await ForgetContextAsync(model.Id, cancellation);
             await store.UpdateAsync(value => value with { Models = new(value.Models) { [model.Id] = updated } }, cancellation);
             Publish();
         }
@@ -337,6 +346,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                 throw new ProviderFailure(409, "Strata requires Mango's resource protection.");
             if (WorkInProgress(model.EndpointId))
                 throw new ProviderFailure(423, "Wait for provider work to settle before changing YOLO mode.");
+            await ForgetContextAsync(model.Id, cancellation);
             await store.UpdateAsync(value => value with
             {
                 Models = new(value.Models) { [id] = model.Options with
@@ -1285,6 +1295,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         {
             var adapter = adapters[id];
             var result = await adapter.InspectAsync(cancellation);
+            await RememberContextsAsync(id, result, cancellation);
             reachabilityRetries.TryRemove(id, out _);
             observations[id] = new(result, null, DateTimeOffset.UtcNow);
             if (startupScan || startupWork.ContainsKey(id))
@@ -1334,6 +1345,45 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         Publish();
     }
 
+    private Task ForgetContextAsync(string id, CancellationToken cancellation) => capacities.UpdateAsync(current =>
+    {
+        if (!current.ContainsKey(id)) return current;
+        var next = new Dictionary<string, ServedCapacity>(current);
+        next.Remove(id);
+        return next;
+    }, cancellation);
+
+    // Separate from resource qualification: actual provider limits survive idle unloads.
+    private string ContextIdentity(ProviderEndpoint endpoint, ProviderModel model, ModelOptions options, string? version) =>
+        ProviderIdentity.Hash(ConfigurationRevision(endpoint), FileStamp(endpoint.Executable), FileStamp(endpoint.ModelFile),
+            FileStamp(model.LocalLoadPath), model.Id, model.NativeId, model.ManagementId, version, model.Variant, model.Format,
+            model.ArtifactBytes?.ToString(), model.TheoreticalContext?.ToString(), model.PreparedConfiguration,
+            model.PreparedContext?.ToString(), options.ServedContext?.ToString(), options.Yolo.ToString(),
+            string.Join(',', model.Inputs.Order()), string.Join(',', model.Operations.Order()));
+
+    private async Task RememberContextsAsync(Guid id, ProviderInventory inventory, CancellationToken cancellation)
+    {
+        var endpoint = store.Value.Endpoints.Single(endpoint => endpoint.Id == id);
+        var updated = new Dictionary<string, ServedCapacity>(capacities.Value);
+        foreach (var model in inventory.Models)
+        {
+            var options = store.Value.Models.GetValueOrDefault(model.Id) ?? new ModelOptions(null, [], null, null, null, null, 0);
+            var identity = ContextIdentity(endpoint, model, options, inventory.Version);
+            if (updated.GetValueOrDefault(model.Id)?.Identity != identity) updated.Remove(model.Id);
+            if (model.Instances.Length == 0) continue;
+            // Unknown on a new load invalidates the previous measurement. Never borrow another instance's capacity.
+            if (model.AmbiguousInstance || model.Instances.Any(instance => instance.Context is not (> 0 and <= ProviderLimits.MaxContext)))
+                updated.Remove(model.Id);
+            else
+                updated[model.Id] = new(identity, model.Instances.Min(instance => instance.Context!.Value),
+                    model.Instances.Select(instance => instance.ResourceFingerprint).Distinct().Order().ToArray());
+        }
+        if (updated.Count != capacities.Value.Count || updated.Any(pair => !capacities.Value.TryGetValue(pair.Key, out var old) ||
+                old.Identity != pair.Value.Identity || old.Context != pair.Value.Context ||
+                !old.LoadConfigurations.SequenceEqual(pair.Value.LoadConfigurations)))
+            await capacities.UpdateAsync(_ => updated, cancellation);
+    }
+
     private void Publish()
     {
         var value = store.Value;
@@ -1378,7 +1428,8 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                     previous.Endpoints.First(item => item.Id == endpoint.Id).OwnedProcessId == endpoints[^1].OwnedProcessId
                         ? existing : Guid.NewGuid().ToString("N");
                 models.Add(new(endpoint.Id, model, options, online, uncertainModels.ContainsKey(model.Id), inventory?.Version,
-                    configuration, epoch));
+                    configuration, epoch, capacities.Value.GetValueOrDefault(model.Id) is { } saved &&
+                        saved.Identity == ContextIdentity(endpoint, model, options, inventory?.Version) ? saved.Context : null));
             }
         }
         var next = new CatalogView(endpoints.ToArray(), models.ToArray(), value.Selected, store.RecoveryWarning);

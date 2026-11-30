@@ -156,11 +156,14 @@ internal sealed partial class PeerNetwork
             .Concat(models.Any(model => model.Inputs.Contains("image")) ? new[] { "vision" } : [])
             .Concat(models.Any(model => model.ClientTools) ? new[] { "tools" } : []).Distinct().Order().ToArray()
         };
+        // A pooled alias advertises capacity from eligible deployments, independently of benchmarks.
         var pooled = models.Count(model => string.Equals(model.EffectiveAlias, alias, StringComparison.OrdinalIgnoreCase)) > 1;
-        var context = pooled ? models.Where(model => model.Loaded || model.Workloads?.Any(work => work.Qualified) == true)
-            .Select(model => model.Context).DefaultIfEmpty().Max() :
-            models.Any(model => model.Loaded && model.Context is null) ? null :
-                models.Where(model => model.Loaded).Select(model => model.Context).DefaultIfEmpty().Min();
+        var context = pooled ? models.Select(model => model.Context).DefaultIfEmpty().Max()
+            : models.Any(model => model.Context is null) ? null : models.Select(model => model.Context).DefaultIfEmpty().Min();
+        row["context_size_by_input"] = models.SelectMany(model => model.Inputs).Distinct()
+            .Select(input => (Input: input, Context: models.Where(model => model.Inputs.Contains(input))
+                .Select(model => model.Context).DefaultIfEmpty().Max()))
+            .Where(item => item.Context is not null).ToDictionary(item => item.Input, item => item.Context);
         if (context is not null) row["context_size"] = context;
         return row;
     }

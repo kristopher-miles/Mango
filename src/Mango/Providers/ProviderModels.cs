@@ -69,7 +69,7 @@ internal sealed record ProviderInventory(string? Version, ProviderModel[] Models
     bool CanStop, int? OwnedProcessId = null, int? MaxLoadedModels = null, bool LoadsSettled = false);
 
 internal sealed record Deployment(Guid EndpointId, ProviderModel Model, ModelOptions Options, bool Online, bool Busy,
-    string? Version, string? Configuration = null, string? PlacementEpoch = null)
+    string? Version, string? Configuration = null, string? PlacementEpoch = null, int? ObservedContext = null)
 {
     public string Id => Model.Id;
     // Local operator policy, bound to this host's stable deployment identity, never an alias.
@@ -81,10 +81,11 @@ internal sealed record Deployment(Guid EndpointId, ProviderModel Model, ModelOpt
         .OfType<string>().Where(ProviderIdentity.PublicIdentifier).Distinct(StringComparer.Ordinal).ToArray();
     public bool AcceptsIdentifier(string identifier) => ProviderIdentifiers.Contains(identifier, StringComparer.Ordinal) ||
         string.Equals(Alias, identifier, StringComparison.OrdinalIgnoreCase);
-    public int? Context => Instance?.Context ?? (Model.PreparedContext is { } prepared && Options.ServedContext is { } configured
-        ? Math.Min(prepared, configured) : Model.PreparedContext ?? Options.ServedContext);
-    public LimitSource? ContextSource => Instance?.Context is not null || Model.PreparedContext is not null && Options.ServedContext is null ? LimitSource.Reported
-        : Options.ServedContext is not null ? LimitSource.Configured : null;
+    private int? KnownContext => Model.PreparedContext ?? (Instance is null ? ObservedContext : null);
+    public int? Context => Instance?.Context ?? (KnownContext is { } observed && Options.ServedContext is { } configured
+        ? Math.Min(observed, configured) : KnownContext ?? Options.ServedContext);
+    public LimitSource? ContextSource => Instance?.Context is not null || KnownContext is not null && Options.ServedContext is null
+        ? LimitSource.Reported : Options.ServedContext is not null ? LimitSource.Configured : null;
     public int? EmbeddingDimensions => Model.EmbeddingDimensions ?? Options.EmbeddingDimensions;
     public int? MediaTokensPerItem => Model.ReportedMediaTokensPerItem is { } reported
         ? Math.Max(reported, Options.MediaTokensPerItem ?? 0) : Options.MediaTokensPerItem;

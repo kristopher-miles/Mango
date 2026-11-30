@@ -32,6 +32,7 @@ try
         Console.WriteLine("YOLO checks passed.");
         return;
     }
+    if (args is ["--served-context-checks"]) { await ServedContextChecks.RunAsync(directory); return; }
     if (args is ["--cold-route-checks"])
     {
         await ColdRouteChecks.RunAsync(directory);
@@ -92,6 +93,7 @@ try
     await TelemetryPolicyChecks.CheckNativeStopCrosscheckAsync();
     await YoloChecks.RunAsync(directory);
     await ColdRouteChecks.RunAsync(directory);
+    await ServedContextChecks.RunAsync(directory);
     await SchedulingChecks.RunAsync();
     Console.WriteLine("Mango host checks passed.");
 }

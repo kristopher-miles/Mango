@@ -140,6 +140,10 @@ internal static class ColdRouteChecks
             "a connection lost after submission is never replayed as a stale-instance retry");
         loaded = false;
         await providers.RefreshAsync(endpoint.Id, default);
+        var coldCatalogue = JsonSerializer.SerializeToElement(network.ModelList(null), PeerNetwork.Json);
+        var coldRow = coldCatalogue.GetProperty("data").EnumerateArray().Single(item => item.GetProperty("id").GetString() == "qualified-cold");
+        Check(coldRow.GetProperty("context_size").GetInt32() == 262144,
+            "normal serving load publishes its retained context after idle unload without benchmark qualification");
         await providers.SetServingAsync(model.Id, false, default);
         await Reject(503);
         await providers.SetServingAsync(model.Id, true, default);
