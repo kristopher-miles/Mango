@@ -1,13 +1,12 @@
-using System.Collections;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
-using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using Mango.Peers;
 
 namespace Mango.Host;
@@ -15,15 +14,6 @@ namespace Mango.Host;
 internal static class WindowsPeerFirewall
 {
     internal const string Argument = "--repair-windows-firewall";
-    private const int Tcp = 6;
-    private const int Inbound = 1;
-    private const int Block = 0;
-    private const int Allow = 1;
-    private const int AllProfiles = int.MaxValue;
-    private const string Any = "*";
-    private const string AllPorts = "*";
-    private static readonly string TailnetAddresses = $"{Tailnet.Ipv4},{Tailnet.Ipv6}";
-    private static readonly string OutsideAddresses = string.Join(',', Outside(Tailnet.Ipv4).Concat(Outside(Tailnet.Ipv6)));
     private static int repairing;
 
     internal static bool Available => OperatingSystem.IsWindows() && Environment.ProcessPath is { } path &&
@@ -55,6 +45,9 @@ internal static class WindowsPeerFirewall
                 2 => throw new PeerFailure(409, "Connect Tailscale on this computer before repairing the firewall."),
                 3 => throw new PeerFailure(409, "Windows policy prevents local firewall rules from taking effect."),
                 4 => throw new PeerFailure(409, "A Windows Firewall repair for this installation is already running."),
+                20 => throw new PeerFailure(500, "Windows could not inspect Mango's firewall rules."),
+                21 => throw new PeerFailure(500, "Windows could not validate Mango's Tailscale firewall rules."),
+                22 => throw new PeerFailure(500, "Windows could not activate Mango's firewall rules. The repair attempted to restore the previous rules."),
                 _ => throw new PeerFailure(500, $"Windows could not apply Mango's Tailscale firewall rules (0x{process.ExitCode:X8}).")
             };
         }
@@ -78,15 +71,10 @@ internal static class WindowsPeerFirewall
                 .Any(address => observed.LocalAddresses.Contains(address.Address))).Select(adapter => adapter.Name).ToArray();
             if (tailnet.Length == 0)
                 return 2;
-            var otherAdapters = adapters.Where(adapter => adapter.OperationalStatus == OperationalStatus.Up &&
-                adapter.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel) &&
-                !tailnet.Contains(adapter.Name, StringComparer.OrdinalIgnoreCase)).Select(adapter => adapter.Name).ToArray();
-            var listening = IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
-                .Where(endpoint => observed.LocalAddresses.Contains(endpoint.Address)).Select(endpoint => endpoint.Port).ToHashSet();
-            return Apply(Environment.ProcessPath!, port, tailnet, otherAdapters, listening);
+            return Apply(Environment.ProcessPath!, port, tailnet, observed.LocalAddresses);
         }
-        catch (Exception error) when (error is COMException or InvalidOperationException or NetworkInformationException or
-            UnauthorizedAccessException or Microsoft.CSharp.RuntimeBinder.RuntimeBinderException)
+        catch (Exception error) when (error is IOException or InvalidOperationException or NetworkInformationException or
+            UnauthorizedAccessException or Win32Exception)
         {
             Console.Error.WriteLine(error.Message);
             return error.HResult == 0 ? 1 : error.HResult;
@@ -94,7 +82,7 @@ internal static class WindowsPeerFirewall
     }
 
     [SupportedOSPlatform("windows")]
-    private static int Apply(string executable, int port, string[] tailnet, string[] otherAdapters, HashSet<int> listening)
+    private static int Apply(string executable, int port, string[] tailnet, IPAddress[] local)
     {
         var group = "Mango Tailscale " + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(executable.ToUpperInvariant())))[..16];
         using var mutex = new Mutex(false, $@"Global\{group}");
@@ -104,150 +92,28 @@ internal static class WindowsPeerFirewall
                 return 4;
         }
         catch (AbandonedMutexException) { }
-        try { return Configure(executable, port, tailnet, otherAdapters, listening, group); }
+        try { return Configure(executable, port, tailnet, local, group); }
         finally { mutex.ReleaseMutex(); }
     }
 
-    [SupportedOSPlatform("windows")]
-    private static int Configure(string executable, int port, string[] tailnet, string[] otherAdapters, HashSet<int> listening,
-        string group)
+    private static int Configure(string executable, int port, string[] tailnet, IPAddress[] local, string group)
     {
-        dynamic policy = Create("HNetCfg.FwPolicy2");
-        if ((int)policy.LocalPolicyModifyState != 0)
-            return 3;
-        dynamic rules = policy.Rules;
-        var previous = new List<object>();
-        var broadDenies = new List<object>();
-        var ports = new SortedSet<int> { port };
-        var profiles = 0;
-        foreach (dynamic rule in (IEnumerable)rules)
+        using var command = new StreamReader(typeof(WindowsPeerFirewall).Assembly.GetManifestResourceStream("Mango.ConfigurePeerFirewall")!);
+        var start = new ProcessStartInfo(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System),
+            "WindowsPowerShell", "v1.0", "powershell.exe")) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in new[] { "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand",
+            Convert.ToBase64String(Encoding.Unicode.GetBytes(command.ReadToEnd())) })
+            start.ArgumentList.Add(argument);
+        start.Environment["MANGO_FIREWALL_SCOPE"] = JsonSerializer.Serialize(new
         {
-            if (!string.Equals(Environment.ExpandEnvironmentVariables((string?)rule.ApplicationName ?? ""), executable,
-                    StringComparison.OrdinalIgnoreCase) || (int)rule.Protocol != Tcp || (int)rule.Direction != Inbound)
-                continue;
-            if ((string?)rule.Grouping == group)
-            {
-                previous.Add(rule);
-                if ((int)rule.Action == Block)
-                    profiles |= (int)rule.Profiles;
-                else if ((bool)rule.Enabled && int.TryParse((string?)rule.LocalPorts, out var priorPort) && listening.Contains(priorPort))
-                    ports.Add(priorPort);
-            }
-            else if ((bool)rule.Enabled && (int)rule.Action == Block && IsBroad(rule))
-            {
-                broadDenies.Add(rule);
-                profiles |= (int)rule.Profiles;
-            }
-        }
-
-        var generation = $"{group} {Guid.NewGuid():N}";
-        var names = new List<string>();
-        var narrowed = new List<object>();
-        var disabled = new List<object>();
-        var firstPermit = int.MaxValue;
-        try
-        {
-            if (profiles != 0)
-            {
-                if (otherAdapters.Length != 0)
-                    Stage("other adapters", Block, profiles, Any, TailnetAddresses, AllPorts, otherAdapters);
-                Stage("other addresses", Block, profiles, OutsideAddresses, TailnetAddresses, AllPorts, []);
-                Stage("other ports", Block, profiles, TailnetAddresses, TailnetAddresses, OutsidePorts(ports), []);
-            }
-            firstPermit = names.Count;
-            foreach (var allowedPort in ports)
-                Stage($"peer listener {allowedPort}", Allow, AllProfiles, TailnetAddresses, TailnetAddresses,
-                    allowedPort.ToString(CultureInfo.InvariantCulture), tailnet);
-
-            // Disabled candidates are validated by Windows before any existing block is narrowed.
-            foreach (var guard in names.Take(firstPermit))
-                rules.Item(guard).Enabled = true;
-            foreach (dynamic rule in broadDenies)
-            {
-                rule.RemoteAddresses = OutsideAddresses;
-                narrowed.Add(rule);
-            }
-            foreach (var permit in names.Skip(firstPermit))
-                rules.Item(permit).Enabled = true;
-            foreach (dynamic rule in previous)
-            {
-                if ((bool)rule.Enabled)
-                {
-                    rule.Enabled = false;
-                    disabled.Add(rule);
-                }
-            }
-        }
-        catch
-        {
-            var restored = true;
-            foreach (dynamic rule in narrowed)
-                try { rule.RemoteAddresses = Any; }
-                catch (COMException error) { restored = false; Console.Error.WriteLine(error.Message); }
-            foreach (dynamic rule in disabled)
-                try { rule.Enabled = true; }
-                catch (COMException error) { restored = false; Console.Error.WriteLine(error.Message); }
-            if (restored)
-                foreach (var name in names)
-                    TryRemove(name);
-            else
-                foreach (var permit in names.Skip(firstPermit))
-                    TryRemove(permit);
-            throw;
-        }
-
-        foreach (dynamic rule in previous)
-            TryRemove((string)rule.Name);
-        return 0;
-
-        void Stage(string label, int action, int ruleProfiles, string addresses, string sources, string ports, string[] interfaces)
-        {
-            dynamic rule = Create("HNetCfg.FWRule");
-            var name = $"{generation} {label}";
-            rule.Name = name;
-            rule.Grouping = group;
-            rule.ApplicationName = executable;
-            rule.Protocol = Tcp;
-            rule.Direction = Inbound;
-            rule.Profiles = ruleProfiles;
-            rule.Action = action;
-            if (addresses != Any)
-                rule.LocalAddresses = addresses;
-            if (sources != Any)
-                rule.RemoteAddresses = sources;
-            if (ports != AllPorts)
-                rule.LocalPorts = ports;
-            if (interfaces.Length != 0)
-                rule.Interfaces = interfaces.Cast<object>().ToArray();
-            rule.Enabled = false;
-            rules.Add(rule);
-            names.Add(name);
-            if (interfaces.Length != 0 &&
-                (rules.Item(name).Interfaces is not Array applied ||
-                 !interfaces.ToHashSet(StringComparer.OrdinalIgnoreCase).SetEquals(applied.OfType<string>())))
-                throw new InvalidOperationException("Windows did not retain Mango's firewall interface scope.");
-        }
-
-        void TryRemove(string name)
-        {
-            try { rules.Remove(name); }
-            catch (COMException error) { Console.Error.WriteLine(error.Message); }
-        }
+            executable, port, tailnet, group, local = local.Select(address => address.ToString()),
+            addresses = new[] { Tailnet.Ipv4.ToString(), Tailnet.Ipv6.ToString() },
+            outside = Outside(Tailnet.Ipv4).Concat(Outside(Tailnet.Ipv6)).Select(network => network.ToString())
+        });
+        using var process = Process.Start(start) ?? throw new IOException("Windows could not start NetSecurity.");
+        process.WaitForExit();
+        return process.ExitCode;
     }
-
-    private static bool IsBroad(dynamic rule)
-    {
-        return IsAny((string?)rule.LocalAddresses) && IsAny((string?)rule.RemoteAddresses) &&
-            IsAny((string?)rule.LocalPorts) && IsAny((string?)rule.RemotePorts) &&
-            rule.Interfaces is not Array { Length: > 0 } &&
-            ((string?)rule.InterfaceTypes is null or "" or "*" or "All") && string.IsNullOrEmpty((string?)rule.ServiceName);
-    }
-
-    private static bool IsAny(string? value) => value is null or "" or "*" or "Any";
-
-    [SupportedOSPlatform("windows")]
-    private static object Create(string progId) => Activator.CreateInstance(Type.GetTypeFromProgID(progId, throwOnError: true)!)
-        ?? throw new InvalidOperationException("Windows Firewall is unavailable.");
 
     internal static IEnumerable<IPNetwork> Outside(IPNetwork network)
     {
@@ -266,16 +132,4 @@ internal static class WindowsPeerFirewall
         }
     }
 
-    internal static string OutsidePorts(SortedSet<int> allowed)
-    {
-        var ranges = new List<string>();
-        var first = 1;
-        foreach (var port in allowed.Append(65536))
-        {
-            if (first < port)
-                ranges.Add(first == port - 1 ? first.ToString(CultureInfo.InvariantCulture) : $"{first}-{port - 1}");
-            first = port + 1;
-        }
-        return string.Join(',', ranges);
-    }
 }

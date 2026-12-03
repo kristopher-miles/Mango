@@ -133,25 +133,6 @@ static void TestFirewallScopes()
                 .All(pair => !pair.left.Contains(pair.right.BaseAddress) && !pair.right.Contains(pair.left.BaseAddress)),
             "firewall scope partitions the address family around the Tailnet range");
     }
-    Check(WindowsPeerFirewall.OutsidePorts([53781]) == "1-53780,53782-65535" &&
-        WindowsPeerFirewall.OutsidePorts([1, 53781, 53782, 65535]) == "2-53780,53783-65534",
-        "firewall port guard excludes exactly the authorized peer ports, including boundary ports");
-    if (OperatingSystem.IsWindows())
-    {
-        dynamic policy = Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2", throwOnError: true)!)!;
-        Check(((System.Collections.IEnumerable)policy.Rules).Cast<object>().Any(), "native Windows Firewall rules can be read");
-        var adapter = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(Mango.Peers.Tailnet.IsWindowsAdapter);
-        if (adapter is not null)
-        {
-            dynamic candidate = Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FWRule", throwOnError: true)!)!;
-            candidate.Protocol = 6;
-            candidate.Interfaces = new object[] { adapter.Name };
-            candidate.LocalAddresses = string.Join(',', WindowsPeerFirewall.Outside(Mango.Peers.Tailnet.Ipv4)
-                .Concat(WindowsPeerFirewall.Outside(Mango.Peers.Tailnet.Ipv6)));
-            Check(candidate.Interfaces is Array interfaces && interfaces.OfType<string>().SequenceEqual([adapter.Name]),
-                "Windows accepts the real adapter and both address complements on a candidate firewall rule");
-        }
-    }
 }
 
 static async Task TestHostAsync(string directory)
