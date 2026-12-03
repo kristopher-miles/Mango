@@ -527,14 +527,16 @@ internal sealed partial class ResourceProtection
             if (requestedBenchmark is null && (current.BenchmarkPolicy == BenchmarkPolicy.Never ||
                 current.BenchmarkPolicy == BenchmarkPolicy.WhenConvenient && now - lastClient < BenchmarkIdle))
                 return;
+            var forced = requestedBenchmark;
+            var convenient = forced is null && current.BenchmarkPolicy == BenchmarkPolicy.WhenConvenient;
             var candidates = targets.Where(item => !item.Model.ServingDisabled && !item.Model.Busy &&
                 item.Model.Instance?.Busy != true && !providers.HasUnsettledWork(item.Endpoint) &&
+                (!convenient || !ProviderCatalog.NeedsModeSwitch(catalog, item.Model)) &&
                 ProviderCatalog.ExclusiveBlocker(catalog, item.Endpoint) is null).ToArray();
             bool Protected(Target item) => item.Budget is { } budget &&
                 status.State == ContributionState.Contributor &&
                 (!unsafePlacements.Contains(FaultKey(budget)) || item.NativeBenchmark && requestedBenchmark is not null);
 
-            var forced = requestedBenchmark;
             bool Matches(Target item) => forced is null ||
                 (forced.Deployment, forced.Operation) == (item.Model.Id, item.Operation);
             var target = candidates.FirstOrDefault(item =>
@@ -545,7 +547,6 @@ internal sealed partial class ResourceProtection
                 (forced is not null || item.Profile?.Speed is null || item.Profile.Speed.Error is not null &&
                     item.Profile.Speed.Attempts < 2 && now - item.Profile.Speed.At >= BenchmarkIdle));
             var speedOnly = target is not null;
-            var convenient = forced is null && current.BenchmarkPolicy == BenchmarkPolicy.WhenConvenient;
             target ??= candidates.FirstOrDefault(item => Matches(item) && Protected(item) &&
                 (forced?.SampleOnly == true ? !item.Model.Yolo : IsPending(item)) &&
                 (forced is not null || item.Profile?.Error is null ||
@@ -573,7 +574,7 @@ internal sealed partial class ResourceProtection
                 try
                 {
                     if (speedOnly) await RunSpeedBenchmarkAsync(providers, target.Model, ProfileFor(target), cancellation);
-                    else await RunBenchmarkAsync(providers, target, protectSelected, forced?.SampleOnly == true, cancellation);
+                    else await RunBenchmarkAsync(providers, target, protectSelected, forced?.SampleOnly == true, convenient, cancellation);
                 }
                 catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
                 {
@@ -670,7 +671,7 @@ internal sealed partial class ResourceProtection
         target.Profile ?? new BenchmarkProfile(target.Model.Id, target.Configuration, target.Runtime, target.Operation,
             clock.GetUtcNow(), [], false, null);
 
-    private async Task RunBenchmarkAsync(ProviderCatalog providers, Target target, bool protectSelected, bool sampleOnly,
+    private async Task RunBenchmarkAsync(ProviderCatalog providers, Target target, bool protectSelected, bool sampleOnly, bool convenient,
         CancellationToken cancellation)
     {
         var profile = ProfileFor(target);
@@ -680,7 +681,7 @@ internal sealed partial class ResourceProtection
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(ProviderLimits.LifecycleTimeout);
-            try { await providers.ManageAsync(model.Id, load: true, deadline.Token, benchmark: target.Operation); }
+            try { await providers.ManageAsync(model.Id, load: true, deadline.Token, benchmark: target.Operation, preserveMode: convenient); }
             catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
             {
                 throw deadline.IsCancellationRequested
@@ -763,6 +764,7 @@ internal sealed partial class ResourceProtection
                 await SaveProfileAsync(profile with { Complete = false, Updated = clock.GetUtcNow(),
                     Error = safetyFailure ?? "The benchmark was interrupted. Retry to continue." });
         }
+        catch (ProviderFailure error) when (error.Code == ProviderCatalog.BenchmarkModeSwitch) { }
         catch (Exception error) when (error is ProviderFailure or HttpRequestException or IOException or UnauthorizedAccessException)
         {
             var reason = error is ProviderFailure provider ? provider.Message : "Mango could not read or save a benchmark profile.";

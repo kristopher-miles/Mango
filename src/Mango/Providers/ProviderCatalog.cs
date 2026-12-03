@@ -430,18 +430,18 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
     }
 
     public async Task ManageAsync(string id, bool load, CancellationToken cancellation, InferenceOperation? benchmark = null,
-        InferenceOperation? requested = null, bool scheduled = false, Func<string, Task>? displaced = null)
+        InferenceOperation? requested = null, bool scheduled = false, Func<string, Task>? displaced = null, bool preserveMode = false)
     {
         if (benchmark.HasValue)
             await operation.WaitAsync(cancellation);
         else if (!await operation.WaitAsync(0, cancellation))
             throw new ProviderFailure(409, "A provider operation is in progress.");
-        await ManageUnderGateAsync(id, load, cancellation, benchmark, requested, scheduled, displaced);
+        await ManageUnderGateAsync(id, load, cancellation, benchmark, requested, scheduled, displaced, preserveMode: preserveMode);
     }
 
     private async Task ManageUnderGateAsync(string id, bool load, CancellationToken cancellation,
         InferenceOperation? benchmark = null, InferenceOperation? requested = null, bool scheduled = false,
-        Func<string, Task>? displaced = null, bool switching = false)
+        Func<string, Task>? displaced = null, bool switching = false, bool preserveMode = false)
     {
         ResourceReservation? reservation = null;
         Deployment? target = null;
@@ -487,7 +487,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                 if (adapter is LlamaAdapter llama)
                     llama.CheckLaunchFiles();
                 CheckStartupWork(model, View, load: true);
-                await PrepareResidencyAsync(model, displaced, cancellation, loading, operationKind, allowCapacitySwap: scheduled);
+                await PrepareResidencyAsync(model, displaced, cancellation, loading, operationKind, allowCapacitySwap: scheduled, preserveMode: preserveMode);
             }
             else if (!switching)
                 CheckStartupWork(model, View, load: false);
@@ -659,6 +659,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                 StartupBlocker(model, snapshot, load: false) is not null));
 
     internal const string ModeSwitchWait = "Waiting for the other resource mode to release its resident models.";
+    internal const string BenchmarkModeSwitch = "benchmark_mode_switch";
 
     private static IEnumerable<Deployment> LocalResidents(CatalogView snapshot, Deployment target) =>
         snapshot.Models.Where(model => model.Id != target.Id && model.Instance is not null &&
@@ -684,12 +685,17 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
     }
 
     private async Task PrepareResidencyAsync(Deployment target, Func<string, Task>? displaced,
-        CancellationToken cancellation, ExclusiveLoad? loading = null, InferenceOperation? operationKind = null, bool allowCapacitySwap = true)
+        CancellationToken cancellation, ExclusiveLoad? loading = null, InferenceOperation? operationKind = null,
+        bool allowCapacitySwap = true, bool preserveMode = false)
     {
+        if (preserveMode && NeedsModeSwitch(View, target))
+            throw new ProviderFailure(503, ModeSwitchWait, capacityWait: true, code: BenchmarkModeSwitch);
         await PrepareExclusiveAsync(target, displaced, cancellation, loading);
         while (true)
         {
             var snapshot = View;
+            if (preserveMode && NeedsModeSwitch(snapshot, target))
+                throw new ProviderFailure(503, ModeSwitchWait, capacityWait: true, code: BenchmarkModeSwitch);
             if (OtherModeHasWork(snapshot, target))
                 throw new ProviderFailure(503, ModeSwitchWait, capacityWait: true);
             var residents = RequiredReleases(snapshot, target, operationKind ?? target.Model.Operations.FirstOrDefault());

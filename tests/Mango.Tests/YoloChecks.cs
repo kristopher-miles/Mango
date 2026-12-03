@@ -98,10 +98,11 @@ internal static class YoloChecks
         await fixture.StartAsync();
         var settings = new SnapshotFile<LocalSettings>(Path.Combine(directory, "local-settings.json"), LocalSettings.Validate);
         await settings.LoadAsync(new LocalSettings { Role = LocalRole.Contributor, BenchmarkPolicy = BenchmarkPolicy.Now });
-        ResourceObservation Sample() => new(DateTimeOffset.UtcNow, 16 * GiB, 12 * GiB,
+        var clock = new Clock();
+        ResourceObservation Sample() => new(clock.GetUtcNow(), 16 * GiB, 12 * GiB,
             0, 0, [new("gpu", "fixture", false, 8 * GiB, pressure ? 8 * GiB : GiB)], "fixture", [], true, null);
         using var resources = new ResourceProtection(directory, settings, (_, _) => Sample(),
-            () => ((ulong)(16 * GiB), (ulong)(12 * GiB)));
+            () => ((ulong)(16 * GiB), (ulong)(12 * GiB)), clock);
         await resources.InitializeAsync();
         await using var providers = new ProviderCatalog(directory, resources);
         await providers.InitializeAsync();
@@ -196,6 +197,25 @@ internal static class YoloChecks
         await ObserveWhileAsync(providers.PreparePlacementAsync(
             providers.Placement(nativeRequest.Shape, Model().Id)!, Record, swapDeadline.Token));
         Check(!loaded["ordinary-model"] && loads == 2, "warm preparation evicts the other mode without reloading the target");
+
+        await resources.SaveBudgetAsync(new(ordinary.Id, InferenceOperation.Chat, 1024, 1, 0,
+            64, 64, new() { ["gpu"] = 0 }, new() { ["gpu"] = 0 }, false, 1, false), providers, default);
+        await providers.SetServingAsync(Model().Id, false, default);
+        await settings.UpdateAsync(value => value with { BenchmarkPolicy = BenchmarkPolicy.WhenConvenient });
+        clock.Advance(TimeSpan.FromMinutes(6));
+        resources.ApplyObservation(Sample());
+        resources.AdvanceBenchmarks(providers, swapDeadline.Token);
+        Check(!resources.BenchmarkOccupiesSlot && loaded["native-model"] && !loaded["ordinary-model"],
+            "an idle automatic benchmark does not queue a cold deployment that would evict resident YOLO");
+        try
+        {
+            await providers.ManageAsync(ordinary.Id, true, swapDeadline.Token, InferenceOperation.Chat, preserveMode: true);
+            throw new InvalidOperationException("An opportunistic benchmark swapped out the resident mode.");
+        }
+        catch (ProviderFailure error) when (error.Code == ProviderCatalog.BenchmarkModeSwitch) { }
+        Check(loaded["native-model"] && !loaded["ordinary-model"], "lifecycle admission rechecks the resident mode before unloading");
+        await providers.SetServingAsync(Model().Id, true, default);
+        await settings.UpdateAsync(value => value with { BenchmarkPolicy = BenchmarkPolicy.Never });
 
         await resources.RetryBenchmarkAsync(ordinary.Id, InferenceOperation.Chat, providers, swapDeadline.Token, sampleOnly: true);
         while (resources.ForcedBenchmarkHoldsServing)
@@ -326,5 +346,12 @@ internal static class YoloChecks
     private static void Check(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
+    }
+
+    private sealed class Clock : TimeProvider
+    {
+        private DateTimeOffset now = DateTimeOffset.UtcNow;
+        public override DateTimeOffset GetUtcNow() => now;
+        public void Advance(TimeSpan interval) => now += interval;
     }
 }

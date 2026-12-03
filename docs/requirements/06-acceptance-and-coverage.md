@@ -53,6 +53,7 @@ These are acceptance scenarios. Qualification requires recorded results on the r
 | AC-44 | Load a sole model and forward a valid request under low observed headroom, missing telemetry, stale allocation-failure data, and absent benchmarks. The provider receives the request and its real success or refusal is observable. | MEMORY-01/06, CONTEXT-02/04 |
 | AC-45 | Load YOLO model B while YOLO model A is generating. On a provider that supports both residents, verify B loads without waiting, evicting A, or consulting Mango fit, and both run. With a conflicting non-YOLO resident, verify a YOLO request uses an eligible alternate before any local eviction. | MEMORY-07, MOVE-01 |
 | AC-46 | With no eligible alternate, send non-YOLO C while YOLO A and B are resident and generating. Verify both outputs finish, the entire YOLO group unloads, release is verified, and only C loads. Send A while C is generating. Verify C completes and unloads, only A loads, then B can join on demand while A generates. Test later queued work, unavailable unload authority, and unresolved release. | MEMORY-07, QUEUE-07, MOVE-01 |
+| AC-46a | With a YOLO model resident, simulate six idle minutes with a cold non-YOLO benchmark pending under When convenient. Verify Mango defers the benchmark and keeps the resident. An explicitly requested benchmark can still switch modes under the normal release rules. | MEMORY-07, MOVE-01 |
 
 ## Coverage of the original specification
 

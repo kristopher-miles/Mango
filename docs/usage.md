@@ -88,7 +88,7 @@ A managed Strata runtime can occupy an exclusive provider slot, so another reque
 2. Models are enabled by default except identified LM Link models, which you can enable on their cards. Use **Serve all models**, **Serve no models**, or **Disable serving** to set what Mango routes.
 3. Load the model in its provider for an attached endpoint. Mango can load a managed deployment on demand when the provider exposes that operation. The hosting program accepts or refuses the load and subsequent inference.
 
-Use the benchmark controls for native timing and memory measurements. **Never** skips automatic runs. **Run now** schedules measurement. **When convenient** runs after five locally idle minutes and yields to client work. Running and settling benchmarks can occupy the provider. Missing or failed measurements remain visible without blocking ordinary serving.
+Use the benchmark controls for native timing and memory measurements. **Never** skips automatic runs. **Run now** schedules measurement. **When convenient** runs after five locally idle minutes, yields to client work, and defers measurements that would switch the resident resource mode. Running and settling benchmarks can occupy the provider. Missing or failed measurements remain visible without blocking ordinary serving.
 
 Use measured RAM and per-device VRAM requirements or local overrides to configure checked co-residency. The check applies before an additional non-YOLO load. If the request needs a swap, Mango tries an eligible alternate first. Otherwise it waits for conflicting requests to finish, verifies the necessary unloads, then loads and serves the requested model. See [YOLO](yolo.md) for group eviction and on-demand loading.
 
