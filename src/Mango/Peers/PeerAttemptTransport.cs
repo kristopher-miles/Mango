@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Mango.Host;
 using Mango.Providers;
 using Mango.Scheduling;
 
@@ -240,7 +241,8 @@ internal sealed partial class PeerNetwork
             receivedHeaders = true;
             if (Header(response, NodeHeader) != peer.Id.ToString("N") || Header(response, NetworkHeader) != current.Records.Identity.Id.ToString("N"))
                 return await StopPeerAsync(current, peer, ticket, remaining);
-            if (!ObserveRelease(peer.Id, Header(response, ReleaseHeader)))
+            var releaseWire = Header(response, ReleaseHeader);
+            if (!ObserveRelease(peer.Id, releaseWire))
                 return response.StatusCode == HttpStatusCode.UpgradeRequired
                     ? new(AttemptState.Rejected, 503, "The selected peer uses an incompatible Mango protocol window.")
                     : await StopPeerAsync(current, peer, ticket, remaining);
@@ -254,6 +256,13 @@ internal sealed partial class PeerNetwork
                     await ApplyNoticeAsync(notice, cancellation);
                 return new(AttemptState.Rejected, 503, "The selected peer rejected the network generation.");
             }
+            if (Updates is { } updates && releaseWire != Release.Wire && MangoRelease.Parse(releaseWire) is { } advertised &&
+                (response.IsSuccessStatusCode || Header(response, AttemptErrorHeader) == "1"))
+                context.Response.OnCompleted(() =>
+                {
+                    updates.ObservePeerVersion(advertised);
+                    return Task.CompletedTask;
+                });
             if (!response.IsSuccessStatusCode)
             {
                 if (Header(response, AttemptErrorHeader) == "1" &&

@@ -33,6 +33,7 @@ internal sealed record LocalSettings
     [JsonRequired] public BenchmarkPolicy BenchmarkPolicy { get; init; } = BenchmarkPolicy.Never;
     public bool MaintenanceDeferred { get; init; }
     public bool DailyUpdates { get; init; }
+    public bool PinVersion { get; init; }
     public int? NodePort { get; init; }
 
     public static string? Validate(LocalSettings settings)
@@ -105,6 +106,7 @@ internal sealed record LocalSettingsPatch(Dictionary<string, JsonElement>? Chang
                     "benchmarkPolicy" => next with { BenchmarkPolicy = Read<BenchmarkPolicy>() },
                     "maintenanceDeferred" => next with { MaintenanceDeferred = Read<bool>() },
                     "dailyUpdates" => next with { DailyUpdates = Read<bool>() },
+                    "pinVersion" => next with { PinVersion = Read<bool>() },
                     _ => throw new PeerFailure(400, $"Unknown preference: {name}.")
                 };
             }

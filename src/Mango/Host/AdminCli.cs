@@ -19,7 +19,7 @@ internal static class AdminCli
         access issue [MINUTES]        Issue a one-time login code for this Mango network.
         access list                   List codes issued by this node.
         access revoke ID              Revoke a code and any session it opened.
-        updates enable | disable | defer | resume
+        updates enable | disable | defer | resume | pin | unpin
         https enable ORIGIN [UPSTREAM_PORT] | disable
         Other commands take an argument where required and --stdin or --file PATH for JSON.
         """;
@@ -116,7 +116,7 @@ internal static class AdminCli
             if (!AdminCommand.All.TryGetValue(invocation.Command!, out var command) ||
                 command.Resolve(invocation.Argument) is not { } route)
                 throw new ArgumentException("Unknown command or invalid argument. Run Mango admin --help.");
-            using var result = command.LocalOnly || localToken is not null && session is null && command.Method == "GET"
+            using var result = command.LocalOnly || localToken is not null && (command.UseLocalSession || session is null && command.Method == "GET")
                 ? await cli.LocalAsync(command.Method, route, invocation.Body)
                 : await cli.SendAsync("POST", "run", invocation, RequireSession(session));
             await WriteAsync(result);
@@ -144,6 +144,8 @@ internal static class AdminCli
             return new("updates policy", null, args[1] is "enable" or "disable"
                 ? JsonSerializer.SerializeToElement(new { daily = args[1] == "enable" })
                 : JsonSerializer.SerializeToElement(new { deferred = args[1] == "defer" }));
+        if (args is ["updates", "pin" or "unpin"])
+            return new("updates policy", null, JsonSerializer.SerializeToElement(new { pinVersion = args[1] == "pin" }));
         if (args is ["https", "enable", _] or ["https", "enable", _, _] or ["https", "disable"])
         {
             var enabled = args[1] == "enable";
@@ -174,8 +176,6 @@ internal static class AdminCli
             body = JsonSerializer.Deserialize<JsonElement>(await File.ReadAllTextAsync(args[^1]));
             args = args[..^2];
         }
-        if (args is ["updates", "share"] && body is null)
-            body = JsonSerializer.SerializeToElement(new { allowPartial = false });
         if (args is ["network", "discover"] && body is null)
             body = JsonSerializer.SerializeToElement(new { address = (string?)null });
         if (args.Length == 0 || args.Length > 3)

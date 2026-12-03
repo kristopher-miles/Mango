@@ -31,9 +31,9 @@ Password recovery uses the recovery record to replace the master password while 
 
 If you installed v0.0.1, replace it manually once to get the updater. Quit Mango and extract the new ZIP into a fresh folder. Reenable **Start Mango when I sign in** from the new executable if its path changed. Keep the application in a dedicated, writable folder on a local drive, and keep its data directory separate.
 
-In **System → Updates**, enable **Check for safe updates daily**. Mango checks GitHub while running. It verifies Mango's signature and the ZIP, then installs a newer release in the same communications protocol window after active inference finishes. A protocol cutoff requires a manual upgrade. Use **Check for updates** to check immediately. **Defer future maintenance on this host** pauses automatic installs.
+In **System → Updates**, click **Update clients** to roll out a signed release to the enrolled network. Mango also checks for a newer version it sees while forwarding inference. It verifies the publisher signature and the ZIP, then installs a compatible release after active inference finishes. **Pin this version** pauses all managed updates and is off by default.
 
-**Queue update on peers** asks other nodes to verify the same release independently. Only nodes that enabled automatic updates can queue it. Mango staggers the restart windows. If a peer cannot verify eligibility or is unreachable, the sender must explicitly choose to proceed with the verified peers. An offline node can check for itself when it is running again.
+Use **Check for updates** to update this computer immediately, or opt in to **Check for safe updates daily** for scheduled polling. See [fleet rollout and verification](releases.md#update-the-fleet).
 
 Mango keeps the previous program folder next to the updated installation. If the replacement cannot start, Mango attempts to restore the previous folder and records the result in `update-result.json` in the data directory. Keep a backup of the data directory before manually crossing a cutoff. Restore an older binary only when it can read the saved data.
 

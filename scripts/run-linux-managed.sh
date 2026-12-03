@@ -2,14 +2,23 @@
 set -euo pipefail
 umask 077
 
-root=$(realpath -e -- "${1:?Specify the managed installation directory}")
-data=$(realpath -e -- "${2:?Specify the Mango data directory}")
+root=$(cd -- "${1:?Specify the managed installation directory}" && pwd -P)
+data=$(cd -- "${2:?Specify the Mango data directory}" && pwd -P)
 shift 2
 export MANGO_MANAGED_ROOT="$root"
+if [[ $(uname -s) == Darwin ]]; then
+    replace_file() { [[ ! -d "$2" ]] && mv -f -- "$1" "$2"; }
+    remove_release() { rm -rfx -- "$1"; }
+    update_nonce() { uuidgen | tr -d '-' | tr '[:upper:]' '[:lower:]'; }
+else
+    replace_file() { mv -fT -- "$1" "$2"; }
+    remove_release() { rm -rf --one-file-system -- "$1"; }
+    update_nonce() { tr -d '-' < /proc/sys/kernel/random/uuid; }
+fi
 valid_release() { [[ "$1" =~ ^release-([0-9]+\.[0-9]+\.[0-9]+)-[a-f0-9]{32}$ ]]; }
 write_file() {
     printf '%s\n' "$2" > "$1.new-$$"
-    mv -fT -- "$1.new-$$" "$1"
+    replace_file "$1.new-$$" "$1"
 }
 
 current=$(<"$root/current")
@@ -20,7 +29,7 @@ if [[ ! -f "$root/pending" ]]; then
 fi
 candidate=$(<"$root/pending")
 if ! valid_release "$candidate" || [[ ! -x "$root/$candidate/Mango" || -L "$root/$candidate" ]]; then
-    mv -fT -- "$root/pending" "$root/invalid-pending"
+    replace_file "$root/pending" "$root/invalid-pending"
     exec "$root/$current/Mango" --headless --data-dir "$data" "$@"
 fi
 version=${BASH_REMATCH[1]}
@@ -29,7 +38,7 @@ if [[ "$candidate" == "$current" ]]; then
     exec "$root/$current/Mango" --headless --data-dir "$data" "$@"
 fi
 
-nonce=$(tr -d '-' < /proc/sys/kernel/random/uuid)
+nonce=$(update_nonce)
 ready="$data/update-ready-$nonce"
 backup="$root/recovery"
 mkdir -p -- "$backup"
@@ -64,7 +73,7 @@ for (( attempt = 0; attempt < 225; attempt++ )); do
         write_file "$data/update-result.json" "{\"version\":\"$version\",\"failed\":false,\"message\":\"Installed Mango $version.\"}"
         if valid_release "$obsolete" && [[ "$obsolete" != "$current" && "$obsolete" != "$candidate" &&
             -d "$root/$obsolete" && ! -L "$root/$obsolete" ]]; then
-            rm -rf --one-file-system -- "$root/$obsolete"
+            remove_release "$root/$obsolete"
         fi
         wait "$child"
         exit $?

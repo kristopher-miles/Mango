@@ -4,6 +4,7 @@ param(
     [ValidateSet('Patch', 'Minor', 'Major')] [string] $Bump = 'Patch',
     [switch] $Cutoff,
     [switch] $WithLinux,
+    [switch] $WithMacOS,
     [switch] $Draft,
     [string] $Dotnet = 'dotnet',
     [string] $Notes = 'Mango for Windows x64. See Install.md in the ZIP.',
@@ -51,6 +52,7 @@ try {
     $output = Join-Path $PWD "dist/v$version"
     $platforms = @('win-x64')
     if ($WithLinux) { $platforms += 'linux-x64', 'linux-arm64' }
+    if ($WithMacOS) { $platforms += 'osx-x64', 'osx-arm64' }
     $source = [IO.Directory]::CreateTempSubdirectory('mango-release-').FullName
     try {
         git archive --format=zip --output="$source/source.zip" $commit

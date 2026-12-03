@@ -52,6 +52,6 @@ RestartSec=3
 WantedBy=multi-user.target
 ```
 
-Use the same data directory you enrolled. The launcher needs systemd to start it after a clean update handoff. Once running, check `updates status` and opt in with `updates enable` using the [admin CLI](admin-cli.md#updates). [systemd.service reference](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html).
+Use the same data directory you enrolled. The launcher needs systemd to start it after a clean update handoff. Once running, check `Mango admin updates status`. The enrolled node can receive [fleet updates](releases.md#update-the-fleet) while **Pin this version** is off. [systemd.service reference](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html).
 
 Run the Linux smoke check with `bash tests/linux-leech-smoke.sh out/linux-x64/Mango`.

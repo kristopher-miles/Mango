@@ -1,6 +1,6 @@
 namespace Mango.Host;
 
-internal sealed record AdminCommand(string Method, string Path, bool LocalOnly = false)
+internal sealed record AdminCommand(string Method, string Path, bool LocalOnly = false, bool UseLocalSession = false)
 {
     internal static readonly IReadOnlyDictionary<string, AdminCommand> All = new Dictionary<string, AdminCommand>(StringComparer.Ordinal)
     {
@@ -24,9 +24,9 @@ internal sealed record AdminCommand(string Method, string Path, bool LocalOnly =
         ["settings port"] = new("PUT", "node-port"),
         ["settings startup"] = new("PUT", "startup"),
         ["updates status"] = new("GET", "release"),
-        ["updates check"] = new("POST", "release/check"),
-        ["updates policy"] = new("PUT", "release/deferral"),
-        ["updates share"] = new("POST", "release/share"),
+        ["updates check"] = new("POST", "release/check", UseLocalSession: true),
+        ["updates policy"] = new("PUT", "release/deferral", UseLocalSession: true),
+        ["updates share"] = new("POST", "release/share", UseLocalSession: true),
         ["https status"] = new("GET", "public-ingress"),
         ["https set"] = new("PUT", "public-ingress"),
         ["https check"] = new("POST", "public-ingress/check"),

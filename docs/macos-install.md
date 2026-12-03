@@ -14,7 +14,7 @@ dotnet publish src/Mango/Mango.csproj -p:MangoPortable=true -c Release \
 file artifacts/osx-arm64/Mango
 ```
 
-Use `osx-x64` for an Intel cross-build. Apple Silicon is the Mac target exercised on hardware. Keep the full publish directory together, including `wwwroot`. The self-contained build includes .NET. This procedure builds a command-line application. Install newer macOS builds manually and reuse the same state directory to preserve enrollment.
+Use `osx-x64` for an Intel build. Keep the full publish directory together, including `wwwroot`. The self-contained build includes .NET. For fleet updates use a [signed release](releases.md) with the managed launcher below.
 
 ```sh
 install_dir="$HOME/Library/Application Support/Mango App"
@@ -38,6 +38,12 @@ mango="$install_dir/Mango"
 For an older peer, substitute `--join TAILSCALE_IP:53781 NETWORK_UUID` for `--pair -`. This uses the master password at a hidden prompt or one line on stdin. For a custom peer port, pass the same `--peer-port` during enrollment and launch. The foreground command is also the command to use from a per-user macOS service manager. Preserve the user account, data directory, and PATH when launching it. The state directory must have mode `0700`. Its credential snapshots are created with mode `0600`. Keep backups private.
 
 From a second terminal using the same account and paths, run `"$mango" --data-dir "$state_dir" --url` to get the authenticated local browser URL. Treat its fragment as a session credential. Run `"$mango" --data-dir "$state_dir" --quit` to stop the host. See [admin CLI](admin-cli.md) for local and remote management.
+
+## Managed updates
+
+Create a private installation root and extract the signed `Mango-osx-arm64.zip` or `Mango-osx-x64.zip` into a directory under that root named `release-VERSION-32_LOWERCASE_HEX_DIGITS`. Make `Mango` executable with `chmod 700 Mango`. Write the directory's basename to the root's `current` file. Copy `run-macos-managed.sh` to a stable path outside the release folders.
+
+Use a per-user LaunchAgent with `KeepAlive` to run `/bin/bash /absolute/path/run-macos-managed.sh INSTALL_ROOT STATE_DIR --port 53781 --peer-port 53781`. Pass each argument separately in `ProgramArguments`. Reuse the existing state directory and ports if migrating an enrolled node. The launcher starts the staged release on its next launch, checks readiness and restores the previous build if startup fails. See [fleet updates](releases.md#update-the-fleet).
 
 ## Verify
 

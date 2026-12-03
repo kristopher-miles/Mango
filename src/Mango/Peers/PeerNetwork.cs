@@ -65,9 +65,9 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
     internal static JsonSerializerOptions Json => SnapshotFile<PeerDisk>.Json;
     internal RemoteAdmin? Administration { get; private set; }
 
-    internal async Task<bool> DrainForMaintenanceAsync(TimeSpan timeout, CancellationToken cancellation)
+    internal async Task<bool> DrainForMaintenanceAsync(TimeSpan timeout, CancellationToken cancellation, bool respectDeferral = true)
     {
-        if (settings.Value.MaintenanceDeferred)
+        if (respectDeferral && settings.Value.MaintenanceDeferred)
             return false;
         Task ingress;
         lock (authorization)

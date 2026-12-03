@@ -87,13 +87,13 @@ Every node provides a view of the network. The owning machine controls activity 
 
 Q26 accepts the coordinated-update behavior as a future contract. Initially provide the integration points and an explicit unavailable state: no update server exists yet, so discovery, eligibility, or installation must not claim to work. Do not build or deploy a release service as part of the initial scope. Protocol cutoff reporting remains applicable now.
 
-**UPDATE-01 — C.** When a node proposes an update, other nodes independently check the public release endpoint, determine whether their own host is eligible for that release, and queue eligible updates together. If compatibility cannot be verified for a peer, warn the initiating user against proceeding until the warning is manually overridden.
+**UPDATE-01 — C.** One authenticated Update clients action queues the signed stable release for the initiating node and each reachable, eligible peer. Each node verifies its package independently. Report peers that are pinned, unreachable, or unable to verify or install the release.
 
 **UPDATE-02 — I.** Eligibility includes OS, architecture, Mango version, protocol range, configuration/data format migrations, required provider/API versions, runtime prerequisites, and available installation resources. A public version string alone is insufficient evidence of eligibility.
 
 **UPDATE-03 — I.** Authenticate release metadata and artifacts against an established publisher trust root; verify integrity and protect against rollback or stale metadata. A peer's claim that a file is safe is not verification. A user override of mixed-version risk must not become an override of a bad artifact signature.
 
-**UPDATE-04 — C, Q26.** Coordinate a common release intent and queueing window, then install in a controlled rolling order with local maintenance deferral and enough remaining capacity where possible. Simultaneous queueing does not require simultaneous restarts. Before restart, stop new admissions, drain work to a bounded deadline, and reroute waiting requests; do not silently abort active work to meet a synchronization timestamp.
+**UPDATE-04 — C, Q26.** Install in rolling order, allowing time for the predecessor's restart. Before restart, stop new admissions, drain work to a bounded deadline, and reroute waiting requests. Preserve active work. A deliberate local version pin blocks all managed updates and defaults to off. Daily polling and its deferral are independent of a fleet rollout and version detection during forwarding.
 
 **UPDATE-05 — C.** Different application versions do not automatically prevent connection. Warn and discourage avoidable divergence, but allow interoperable behavior where supported.
 
@@ -101,7 +101,7 @@ Q26 accepts the coordinated-update behavior as a future contract. Initially prov
 
 **UPDATE-07 — C, Q27.** Use release cutoffs to define protocol compatibility windows. A protocol-breaking release starts a new window; releases within the same window may communicate without a broad per-version certification matrix. Each peer compares the advertised window, so an older peer cannot assume a newer release remains compatible after another cutoff. Different version numbers alone do not block connection within a window; incompatible windows reject unsafe protocol operations with a clear diagnosis.
 
-**UPDATE-08 — I.** Update states include proposed, verifying, eligible, incompatible, unreachable/unknown, queued, draining, installing, restarted, healthy, failed, and rolled back where supported. Offline nodes learn the desired release on reconnect and reverify before installing. They cannot be shown as already queued locally without acknowledgment.
+**UPDATE-08 — I.** Show verification, queue, restart, and failure results. An older unpinned node that forwards inference to a newer compatible peer checks for the publisher-signed release after completing the inference response. Report failures in the local update log. Require acknowledgment before reporting a node as queued.
 
 **UPDATE-09 — C, Q26.** Back up Mango configuration before migration, use a recoverable install path, verify service health, and roll back only when the previous binary can safely read the preserved data. Treat an irreversible schema migration as a separate compatibility constraint, not something a binary swap automatically reverses.
 

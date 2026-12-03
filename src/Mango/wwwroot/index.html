@@ -324,10 +324,11 @@
       </form></section></section>
 <section data-page="system/updates" class="page " hidden><section class="panel settings-panel"><h2>Mango updates</h2><p id="release-status" class="muted"></p><form id="maintenance">
           <label class="check"><input name="daily" type="checkbox"> Check for safe updates daily</label>
-          <label class="check"><input name="deferred" type="checkbox"> Defer future maintenance on this host</label>
+          <label class="check"><input name="deferred" type="checkbox"> Defer daily updates</label>
+          <label class="check"><input name="pin" type="checkbox"> Pin this version</label>
 
           <p id="maintenance-status" class="action-status" role="status"></p>
-        </form><div class="actions"><button id="update-check" class="secondary" type="button">Check for updates</button><button id="update-share" class="secondary" type="button">Queue update on peers</button></div><label id="update-partial-label" class="checkbox" hidden><input id="update-partial" type="checkbox"> Proceed with verified peers only</label><p id="update-action" role="status" class="field-status"></p></section></section>
+        </form><div class="actions"><button id="update-check" class="secondary" type="button">Check for updates</button><button id="update-share" class="secondary" type="button">Update clients</button></div><p id="update-action" role="status" class="field-status"></p></section></section>
 </div>
 <div class="settings-layout" data-group-page="system/logging" hidden>
 <section data-page="system/logging" class="page " hidden><section class="panel settings-panel"><h2>Logging policy</h2><form id="logs-settings"><button type="button" class="quiet inline-unlock" data-admin-unlock hidden>Unlock network administration</button>

@@ -277,6 +277,7 @@ async function loadSettings() {
   }
   maintenanceForm.elements.deferred.dataset.setting = "maintenanceDeferred";
   maintenanceForm.elements.daily.dataset.setting = "dailyUpdates";
+  maintenanceForm.elements.pin.dataset.setting = "pinVersion";
   bindPreferences(settingsWriter, maintenanceForm, document.querySelector("#maintenance-status"));
   for (const choice of document.querySelectorAll("[data-benchmark-choice], [data-role-choice]"))
     if (!choice.dataset.changed) choice.value = choice.hasAttribute("data-role-choice") ? view.settings.role : view.settings.benchmarkPolicy;
@@ -330,16 +331,13 @@ async function loadRelease() {
   document.querySelector("#release-status").textContent = `${state.release.version} · Protocol window ${state.release.window} · ${state.updates}${state.draining ? " · Draining for maintenance" : ""}`;
 }
 const updateAction = document.querySelector("#update-action");
-const updatePartial = document.querySelector("#update-partial");
 document.querySelector("#update-check").addEventListener("click", event => perform(event.currentTarget, updateAction, async () => {
-  await api("release/check", null, "POST"); await loadRelease(); return "Release check complete.";
+  await api("release/check", null, "POST"); await loadRelease(); return "Release check requested.";
 }));
 document.querySelector("#update-share").addEventListener("click", event => perform(event.currentTarget, updateAction, async () => {
-  const result = await api("release/share", { allowPartial: updatePartial.checked }, "POST");
-  updatePartial.checked = false;
-  document.querySelector("#update-partial-label").hidden = !result.needsOverride;
-  const detail = result.peers.map(peer => `${peer.name}: ${peer.state}`).join(" · ");
-  return result.needsOverride ? `Mango ${result.version}: no updates queued. Some peers could not verify eligibility. ${detail}` : `Mango ${result.version}: ${detail || "No other nodes are enrolled."}`;
+  const result = await api("release/share", null, "POST");
+  const detail = [`This computer: ${result.local}`, ...result.peers.map(peer => `${peer.name}: ${peer.state}`)];
+  return `Mango ${result.version} · ${detail.join(" · ")}`;
 }));
 
 async function refreshPage(polling = false) {

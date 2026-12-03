@@ -4,7 +4,7 @@ param(
     [string] $Dotnet = 'dotnet',
     [string] $OutputDirectory,
     [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version,
-    [ValidateSet('win-x64', 'linux-x64', 'linux-arm64')] [string] $Platform = 'win-x64'
+    [ValidateSet('win-x64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64')] [string] $Platform = 'win-x64'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,11 +18,15 @@ $archiveDraft = Join-Path $output ('.mango-' + [guid]::NewGuid().ToString('N') +
 Push-Location $sourceRoot
 try {
     $versionArgs = @(if ($Version) { "-p:Version=$Version" })
-    $platformArgs = @(if ($Platform -ne 'win-x64') { '-p:MangoLinux=true' })
+    $platformArgs = @(if ($Platform -ne 'win-x64') { '-p:MangoPortable=true' })
     $commonArgs = @('-p:RuntimeFrameworkVersion=10.0.15', '-p:ContinuousIntegrationBuild=true', '-p:DebugType=None', '--nologo') + $versionArgs
     & $Dotnet publish src/Mango/Mango.csproj -c Release -r $Platform --self-contained true --output $staging @commonArgs @platformArgs
     if ($LASTEXITCODE -ne 0) { throw "Mango publish failed with exit code $LASTEXITCODE." }
-    $nativeFiles = if ($Platform -eq 'win-x64') { @('Mango.exe', 'coreclr.dll') } else { @('Mango', 'libcoreclr.so') }
+    $nativeFiles = switch -Wildcard ($Platform) {
+        'win-*' { 'Mango.exe', 'coreclr.dll' }
+        'linux-*' { 'Mango', 'libcoreclr.so' }
+        'osx-*' { 'Mango', 'libcoreclr.dylib' }
+    }
     foreach ($required in ($nativeFiles + 'wwwroot/index.html')) {
         if (-not (Test-Path -LiteralPath (Join-Path $staging $required) -PathType Leaf)) { throw "Publish is missing $required." }
     }
@@ -33,8 +37,9 @@ try {
         [IO.File]::Copy((Join-Path $console 'Mango.exe'), (Join-Path $staging 'Mango.Cli.exe'))
         $installGuide = 'docs/windows-install.md'
     } else {
-        $installGuide = 'docs/linux-install.md'
-        [IO.File]::Copy((Join-Path $sourceRoot 'scripts/run-linux-managed.sh'), (Join-Path $staging 'run-linux-managed.sh'))
+        $installGuide = if ($Platform -like 'osx-*') { 'docs/macos-install.md' } else { 'docs/linux-install.md' }
+        $launcher = if ($Platform -like 'osx-*') { 'run-macos-managed.sh' } else { 'run-linux-managed.sh' }
+        [IO.File]::Copy((Join-Path $sourceRoot 'scripts/run-linux-managed.sh'), (Join-Path $staging $launcher))
     }
     [IO.File]::Copy((Join-Path $sourceRoot $installGuide), (Join-Path $staging 'Install.md'))
     [IO.File]::Copy((Join-Path $sourceRoot 'docs/admin-cli.md'), (Join-Path $staging 'Admin.md'))

@@ -22,24 +22,33 @@ internal sealed class ManagedUpdates : IDisposable
     private readonly SemaphoreSlim wake = new(0, 1);
     private readonly object sync = new();
     private readonly string? failedVersion;
+    private readonly string attemptLog;
     private string status;
     private bool checkRequested;
     private (UpdateManifest Release, DateTimeOffset Until)? verified;
     private sealed record QueuedUpdate(string Version, DateTimeOffset Due, Guid? After, DateTimeOffset Deadline);
     private QueuedUpdate? queued;
+    private DateTimeOffset nextPeerCheck;
     private bool installing;
 
-    public ManagedUpdates(string directory, string restartArguments, SnapshotFile<LocalSettings> settings, PeerNetwork peers, bool restarted)
+    public ManagedUpdates(string directory, string restartArguments, SnapshotFile<LocalSettings> settings, PeerNetwork peers, bool restarted,
+        IUpdateInstall? installation = null, HttpMessageHandler? feedHandler = null, string? publisher = null)
     {
         this.settings = settings;
         this.peers = peers;
-        installer = OperatingSystem.IsLinux() ? new LinuxUpdateInstall(directory) : new UpdateInstall(directory, restartArguments);
+        installer = installation ?? (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()
+            ? new UnixUpdateInstall(directory) : new UpdateInstall(directory, restartArguments));
+        if (feedHandler is not null)
+        {
+            http.Dispose();
+            http = new(feedHandler);
+        }
+        attemptLog = Path.Combine(directory, "update-attempts.log");
         http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("Mango", peers.Release.Version));
         http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
-        feed = new(http, UpdateFeed.ReadPublisher(), installer.Platform);
-        status = installer.Available ? "Ready to check GitHub for updates." : OperatingSystem.IsLinux()
-            ? "Automatic installation requires the managed systemd launcher."
-            : OperatingSystem.IsMacOS() ? "Install macOS builds manually."
+        feed = new(http, publisher ?? UpdateFeed.ReadPublisher(), installer.Platform);
+        status = installer.Available ? "Ready to check GitHub for updates." : OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()
+            ? "Automatic installation requires Mango's managed launcher."
             : "Automatic installation requires an extracted Windows x64 package.";
         try
         {
@@ -73,15 +82,32 @@ internal sealed class ManagedUpdates : IDisposable
 
     public void PreferencesChanged() => Signal();
 
+    internal void ObservePeerVersion(MangoRelease? release)
+    {
+        if (release?.Window != peers.Release.Window || UpdateManifest.ParseVersion(release.Version) is not { } remote ||
+            remote <= UpdateManifest.ParseVersion(peers.Release.Version) || release.Version == failedVersion || !CanApply(scheduled: false))
+            return;
+        lock (sync)
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (queued is not null || now < nextPeerCheck)
+                return;
+            queued = new(release.Version, now, null, now);
+            nextPeerCheck = now.AddMinutes(5);
+            Volatile.Write(ref status, $"Mango {release.Version} was observed on a peer and is queued for this host.");
+        }
+        Signal();
+    }
+
     public async Task<UpdateReply> OfferAsync(UpdateOffer input, CancellationToken cancellation)
     {
-        if (UpdateManifest.ParseVersion(input.Version) is null || input.DelaySeconds is < 0 or > 7200 ||
+        if (UpdateManifest.ParseVersion(input.Version) is not { } target || input.DelaySeconds is < 0 or > 7200 ||
             input.After == Guid.Empty || input.After is not null && input.After == peers.Snapshot.Self?.Id)
             return new("Invalid version");
-        if (!settings.Value.DailyUpdates)
-            return new("Updates are off");
-        if (settings.Value.MaintenanceDeferred)
-            return new("Maintenance deferred");
+        if (target <= UpdateManifest.ParseVersion(peers.Release.Version))
+            return new("Already current");
+        if (settings.Value.PinVersion)
+            return new("Version pinned");
         if (!Available)
             return new("This installation cannot update automatically");
         if (input.Version == failedVersion)
@@ -91,8 +117,10 @@ internal sealed class ManagedUpdates : IDisposable
         {
             lock (sync)
             {
-                if (installing || queued is not null)
-                    return new(queued?.Version == input.Version ? "Queued" : "Another update is in progress");
+                if (queued is not null && UpdateManifest.ParseVersion(queued.Version) >= target)
+                    return new("Queued");
+                if (queued is not null && installing)
+                    return new("Another update is in progress");
                 if (verified is not { } previous || previous.Until < DateTimeOffset.UtcNow || previous.Release.Version != input.Version)
                     return new("Update verification expired");
                 var due = DateTimeOffset.UtcNow.AddSeconds(delay);
@@ -110,8 +138,6 @@ internal sealed class ManagedUpdates : IDisposable
                 return new("Publisher release not found");
             if (candidate.Window != peers.Release.Window)
                 return new("Incompatible protocol window");
-            if (UpdateManifest.ParseVersion(candidate.Version) <= UpdateManifest.ParseVersion(peers.Release.Version))
-                return new("Already current");
             if (!candidate.CanInstall(peers.Release))
                 return new("Incompatible protocol window");
             lock (sync)
@@ -119,19 +145,23 @@ internal sealed class ManagedUpdates : IDisposable
             return new("Eligible");
         }
         catch (Exception error) when (Expected(error) && !cancellation.IsCancellationRequested)
-        { return new("Could not verify the publisher release"); }
+        {
+            LogAttempt(input.Version, $"Could not verify the publisher release. {error.Message}");
+            return new("Could not verify the publisher release");
+        }
     }
 
-    public async Task<object> ShareAsync(bool allowPartial, CancellationToken cancellation)
+    public async Task<object> ShareAsync(CancellationToken cancellation)
     {
         try
         {
-            var candidate = await FindAsync(null, cancellation);
+            // Every fleet release carries the Windows manifest, even if the initiating host uses another platform.
+            var candidate = await FindAsync(null, cancellation, fleet: true);
             if (candidate is null)
                 throw new PeerFailure(409, "No verified Mango release is available to share.");
             if (candidate.Window != peers.Release.Window)
                 throw new PeerFailure(409, "The latest release crosses a protocol cutoff. Install it manually before sharing updates in its window.");
-            return await peers.ShareUpdateAsync(candidate.Version, allowPartial, cancellation);
+            return await peers.ShareUpdateAsync(candidate.Version, this, cancellation);
         }
         catch (Exception error) when (Expected(error) && !cancellation.IsCancellationRequested)
         { throw new PeerFailure(502, "Mango could not verify the release on GitHub."); }
@@ -146,15 +176,15 @@ internal sealed class ManagedUpdates : IDisposable
             while (!stopping.IsCancellationRequested)
             {
                 var now = DateTimeOffset.UtcNow;
-                var automatic = settings.Value.DailyUpdates && !settings.Value.MaintenanceDeferred && Available;
+                var automatic = CanApply(scheduled: true);
                 QueuedUpdate? pending;
                 bool manual;
                 lock (sync)
                 {
-                    if (!automatic && queued is not null)
+                    if (settings.Value.PinVersion && queued is not null)
                     {
                         queued = null;
-                        Volatile.Write(ref status, "The queued update was canceled by local maintenance preferences.");
+                        Volatile.Write(ref status, "The queued update was canceled because this version is pinned.");
                     }
                     pending = queued;
                     manual = checkRequested;
@@ -166,19 +196,20 @@ internal sealed class ManagedUpdates : IDisposable
                     var handedOff = false;
                     try
                     {
-                        if (pending?.After is { } previous && !await peers.PredecessorUpdatedAsync(previous, pending.Version, stopping))
+                        if (pending?.After is { } previous && now < pending.Deadline &&
+                            !await peers.PredecessorUpdatedAsync(previous, pending.Version, stopping))
                         {
                             var retry = DateTimeOffset.UtcNow.AddMinutes(1);
                             lock (sync)
-                                queued = retry < pending.Deadline ? pending with { Due = retry } : null;
-                            Volatile.Write(ref status, retry < pending.Deadline
-                                ? "Waiting for the previous peer to restart."
-                                : "Peer rollout paused because the previous peer has not restarted. Mango will check again tomorrow.");
-                            next = DateTimeOffset.UtcNow.AddDays(1);
+                                if (ReferenceEquals(queued, pending)) queued = pending with { Due = retry };
+                            Volatile.Write(ref status, "Waiting for the previous peer to restart.");
                             continue;
                         }
-                        lock (sync) queued = null;
-                        handedOff = await CheckAsync(pending?.Version, lifetime);
+                        if (pending?.After is not null && now >= pending.Deadline)
+                            LogAttempt(pending.Version, "The previous peer did not report its restart in time. Continuing the rollout.");
+                        handedOff = await CheckAsync(pending?.Version, scheduled: pending is null && !manual, lifetime);
+                        lock (sync)
+                            if (ReferenceEquals(queued, pending)) queued = null;
                     }
                     finally { lock (sync) installing = false; }
                     if (handedOff)
@@ -193,12 +224,13 @@ internal sealed class ManagedUpdates : IDisposable
         catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
     }
 
-    private async Task<bool> CheckAsync(string? version, IHostApplicationLifetime lifetime)
+    private async Task<bool> CheckAsync(string? version, bool scheduled, IHostApplicationLifetime lifetime)
     {
         var stopping = lifetime.ApplicationStopping;
         string? staged = null;
         var draining = false;
         var handedOff = false;
+        var attemptedVersion = version;
         try
         {
             Volatile.Write(ref status, "Checking GitHub for updates…");
@@ -211,24 +243,25 @@ internal sealed class ManagedUpdates : IDisposable
                 Volatile.Write(ref status, $"Mango {candidate.Version} crosses a protocol cutoff and needs a manual install.");
             else if (candidate.Version == failedVersion)
                 Volatile.Write(ref status, $"Mango {candidate.Version} previously failed to install. See update-result.json in the data folder.");
-            else if (!CanApply())
-                Volatile.Write(ref status, $"Mango {candidate.Version} is available. Automatic installation is off or deferred.");
+            else if (!CanApply(scheduled))
+                Volatile.Write(ref status, $"Mango {candidate.Version} is available. This installation cannot update or local settings prevent it.");
             else
             {
+                attemptedVersion = candidate.Version;
                 Volatile.Write(ref status, $"Downloading Mango {candidate.Version}…");
                 using var download = CancellationTokenSource.CreateLinkedTokenSource(stopping);
                 download.CancelAfter(TimeSpan.FromMinutes(5));
                 staged = await installer.StageAsync(feed, candidate, download.Token);
-                if (!CanApply())
+                if (!CanApply(scheduled))
                 {
-                    Volatile.Write(ref status, "Installation was deferred by local settings.");
+                    Volatile.Write(ref status, "Local settings prevented installation.");
                     return false;
                 }
                 Volatile.Write(ref status, "Waiting for active inference to finish…");
                 draining = true;
-                if (!await peers.DrainForMaintenanceAsync(TimeSpan.FromSeconds(60), stopping) || !CanApply())
+                if (!await peers.DrainForMaintenanceAsync(TimeSpan.FromSeconds(60), stopping, respectDeferral: scheduled) || !CanApply(scheduled))
                 {
-                    Volatile.Write(ref status, "Mango will retry later. The host was busy or maintenance was deferred.");
+                    Volatile.Write(ref status, "The update could not proceed because the host was busy or local settings prevented installation.");
                     return false;
                 }
                 stopping.ThrowIfCancellationRequested();
@@ -251,18 +284,31 @@ internal sealed class ManagedUpdates : IDisposable
                 if (staged is not null)
                     try { installer.Discard(staged); }
                     catch (Exception error) when (Expected(error)) { }
+                if (attemptedVersion is not null && !stopping.IsCancellationRequested)
+                    LogAttempt(attemptedVersion, Status);
             }
         }
         return handedOff;
     }
 
-    private bool CanApply() => Available && settings.Value.DailyUpdates && !settings.Value.MaintenanceDeferred;
+    private bool CanApply(bool scheduled)
+    {
+        var preferences = settings.Value;
+        return Available && !preferences.PinVersion && (!scheduled || preferences.DailyUpdates && !preferences.MaintenanceDeferred);
+    }
 
-    private async Task<UpdateManifest?> FindAsync(string? version, CancellationToken cancellation)
+    private void LogAttempt(string version, string message)
+    {
+        try { File.AppendAllText(attemptLog, $"{DateTimeOffset.UtcNow:O} Mango {version} {message}{Environment.NewLine}"); }
+        catch (Exception error) when (Expected(error)) { Console.Error.WriteLine($"Mango {version} {message}"); }
+    }
+
+    private async Task<UpdateManifest?> FindAsync(string? version, CancellationToken cancellation, bool fleet = false)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromSeconds(15));
-        return await feed.FindAsync(version, deadline.Token);
+        var source = fleet && installer.Platform != "win-x64" ? new UpdateFeed(http, UpdateFeed.ReadPublisher()) : feed;
+        return await source.FindAsync(version, deadline.Token);
     }
 
     private void Signal()

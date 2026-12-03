@@ -125,6 +125,7 @@ internal sealed class LocalWeb
                         ReducedReserveConsent = current.ReducedReserveConsent || (reduced && update.AcceptReducedReserve),
                         MaintenanceDeferred = current.MaintenanceDeferred,
                         DailyUpdates = current.DailyUpdates,
+                        PinVersion = current.PinVersion,
                         NodePort = current.NodePort
                     };
                 }, cancellationToken);
@@ -166,25 +167,27 @@ internal sealed class LocalWeb
         local.MapPatch("/settings", (LocalSettingsPatch patch, HttpContext context) => PeerRoutes.HandleAsync(context, async cancellation =>
         {
             var result = await settings.UpdateAsync(current => patch.Apply(current, defaultRamMiB), cancellation);
-            if (patch.Changes!.ContainsKey("dailyUpdates")) peers.Updates?.PreferencesChanged();
+            if (patch.Changes!.Keys.Any(name => name is "dailyUpdates" or "maintenanceDeferred" or "pinVersion"))
+                peers.Updates?.PreferencesChanged();
             return result;
         }));
         local.MapGet("/release", () => new
         {
             peers.Release, Updates = peers.Updates?.Status ?? "Automatic updates are unavailable.",
-            settings.Value.MaintenanceDeferred, settings.Value.DailyUpdates, peers.Draining,
+            settings.Value.MaintenanceDeferred, settings.Value.DailyUpdates, settings.Value.PinVersion, peers.Draining,
             CanUpdate = peers.Updates?.Available == true
         });
         local.MapPut("/release/deferral", (MaintenanceUpdate update, HttpContext context) => PeerRoutes.HandleAsync(context, async token =>
         {
-            if (update.Deferred is null && update.Daily is null)
+            if (update.Deferred is null && update.Daily is null && update.PinVersion is null)
                 throw new PeerFailure(400, "Specify at least one update preference.");
-            if (OperatingSystem.IsLinux() && update.Daily == true && peers.Updates?.Available != true)
-                throw new PeerFailure(409, "Linux automatic updates require the managed systemd launcher.");
+            if ((OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) && update.Daily == true && peers.Updates?.Available != true)
+                throw new PeerFailure(409, "Automatic updates require Mango's managed launcher.");
             await settings.UpdateAsync(current => current with
             {
                 MaintenanceDeferred = update.Deferred ?? current.MaintenanceDeferred,
-                DailyUpdates = update.Daily ?? current.DailyUpdates
+                DailyUpdates = update.Daily ?? current.DailyUpdates,
+                PinVersion = update.PinVersion ?? current.PinVersion
             }, token);
             peers.Updates?.PreferencesChanged();
         }));
@@ -193,8 +196,8 @@ internal sealed class LocalWeb
             peers.Updates?.CheckNow();
             return Results.NoContent();
         });
-        local.MapPost("/release/share", (ShareUpdate input, HttpContext context) => PeerRoutes.HandleAsync(context, token =>
-            peers.Updates?.ShareAsync(input.AllowPartial, token) ??
+        local.MapPost("/release/share", (HttpContext context, CancellationToken _) => PeerRoutes.HandleAsync(context, token =>
+            peers.Updates?.ShareAsync(token) ??
             throw new PeerFailure(409, "Update sharing is unavailable.")));
         PeerRoutes.MapLocal(local, peers);
         peers.Administration?.Map(local.MapGroup("/admin"));
@@ -232,6 +235,5 @@ internal sealed class LocalWeb
     private sealed record SettingsUpdate(LocalSettings? Settings, bool AcceptReducedReserve);
     private sealed record StartupUpdate([property: JsonRequired] bool Enabled);
     private sealed record NodePortUpdate([property: JsonRequired] int Port);
-    private sealed record MaintenanceUpdate(bool? Deferred, bool? Daily);
-    private sealed record ShareUpdate(bool AllowPartial);
+    private sealed record MaintenanceUpdate(bool? Deferred, bool? Daily, bool? PinVersion);
 }

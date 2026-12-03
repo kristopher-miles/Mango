@@ -38,7 +38,7 @@ Mango admin --target 100.64.0.10 updates enable
 Mango admin --target 100.64.0.10 updates check
 ```
 
-`updates defer` pauses installation during maintenance and `updates resume` clears the pause. `updates disable` turns off automatic installation. `updates share` asks other opted-in Mango peers to verify and queue the latest signed release.
+`updates enable` and `updates disable` turn daily polling on and off. `updates defer` and `updates resume` pause or resume the daily schedule. `updates pin` pauses all managed updates on the target, and `updates unpin` restores eligibility. From the local owning account, `Mango admin updates check` and `Mango admin updates share` use the local control session. A remote target requires a Mango admin login on that target.
 
 On Linux use the [managed systemd launcher](linux-install.md#managed-systemd-updates). The node requires signed packages for its OS and architecture from the Mango release feed. It stages compatible releases before draining inference, and the launcher keeps the previous build if the new one fails its startup check. Read `updates status` for the current result.
 
