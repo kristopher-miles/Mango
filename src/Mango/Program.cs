@@ -19,6 +19,9 @@ internal static class Program
     {
         if (args is ["admin", .. var adminArguments])
             return AdminCli.RunAsync(adminArguments).GetAwaiter().GetResult();
+        if (OperatingSystem.IsWindows() && args is [WindowsPeerFirewall.Argument, var firewallPort] &&
+            int.TryParse(firewallPort, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var port))
+            return WindowsPeerFirewall.Run(port);
         if (OperatingSystem.IsWindows() && args.FirstOrDefault() == WindowsJob.StarterArgument)
             return WindowsJob.StartChildAsync(args).GetAwaiter().GetResult();
         if (args is ["--help"])

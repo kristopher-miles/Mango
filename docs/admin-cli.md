@@ -42,6 +42,8 @@ Mango admin --target 100.64.0.10 updates check
 
 On Linux use the [managed systemd launcher](linux-install.md#managed-systemd-updates). The node requires signed packages for its OS and architecture from the Mango release feed. It stages compatible releases before draining inference, and the launcher keeps the previous build if the new one fails its startup check. Read `updates status` for the current result.
 
+On a Windows Mango host, run `Mango.Cli.exe admin firewall repair` to apply the standard Tailscale-only firewall configuration after approving Windows administrator access. [Windows firewall repair](windows-install.md#repair-the-windows-firewall-for-mango)
+
 ## HTTPS inference
 
 Mango exposes a loopback inference upstream. Its reverse proxy handles TLS and the external hostname. If using Tailscale Serve, configure the endpoint on the target and use a free HTTPS port if the node already serves something else. [Tailscale Serve reference](https://tailscale.com/docs/reference/tailscale-cli/serve).

@@ -16,15 +16,16 @@ internal sealed record TailnetCandidate(string Device, IPAddress[] Addresses);
 
 internal static class Tailnet
 {
+    internal static readonly IPNetwork Ipv4 = IPNetwork.Parse("100.64.0.0/10");
+    internal static readonly IPNetwork Ipv6 = IPNetwork.Parse("fd7a:115c:a1e0::/48");
+
     public static bool Contains(IPAddress? address)
     {
         if (address is null)
             return false;
         if (address.IsIPv4MappedToIPv6)
             address = address.MapToIPv4();
-        var bytes = address.GetAddressBytes();
-        return bytes.Length == 4 ? bytes[0] == 100 && (bytes[1] & 0xC0) == 64 :
-            bytes.AsSpan(0, 6).SequenceEqual(new byte[] { 0xFD, 0x7A, 0x11, 0x5C, 0xA1, 0xE0 });
+        return address.AddressFamily == AddressFamily.InterNetwork ? Ipv4.Contains(address) : Ipv6.Contains(address);
     }
 
     public static Uri? Address(string? input, int defaultPort = PeerLimits.DefaultPort)
@@ -132,14 +133,17 @@ internal static class Tailnet
         var mac = OperatingSystem.IsMacOS();
         return NetworkInterface.GetAllNetworkInterfaces()
             .Where(item => windows
-                ? item.OperationalStatus == OperationalStatus.Up &&
-                    (item.Name.Equals("Tailscale", StringComparison.OrdinalIgnoreCase) ||
-                     item.Description.Contains("Tailscale", StringComparison.OrdinalIgnoreCase))
+                ? IsWindowsAdapter(item)
                 : (mac ? item.Name.StartsWith("utun", StringComparison.Ordinal) : item.Name == "tailscale0") &&
                     item.OperationalStatus is OperationalStatus.Up or OperationalStatus.Unknown)
             .SelectMany(item => item.GetIPProperties().UnicastAddresses.Select(entry => entry.Address))
             .ToArray();
     }
+
+    internal static bool IsWindowsAdapter(NetworkInterface adapter) =>
+        adapter.OperationalStatus == OperationalStatus.Up &&
+        (adapter.Name.Equals("Tailscale", StringComparison.OrdinalIgnoreCase) ||
+         adapter.Description.Contains("Tailscale", StringComparison.OrdinalIgnoreCase));
 
     private static TailnetStatus ReadFailure(string message)
     {

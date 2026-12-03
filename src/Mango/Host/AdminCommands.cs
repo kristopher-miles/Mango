@@ -22,6 +22,7 @@ internal sealed record AdminCommand(string Method, string Path, bool LocalOnly =
         ["settings show"] = new("GET", "settings"),
         ["settings patch"] = new("PATCH", "settings"),
         ["settings port"] = new("PUT", "node-port"),
+        ["firewall repair"] = new("POST", "firewall/repair", LocalOnly: true),
         ["settings startup"] = new("PUT", "startup"),
         ["updates status"] = new("GET", "release"),
         ["updates check"] = new("POST", "release/check", UseLocalSession: true),

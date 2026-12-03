@@ -97,7 +97,8 @@ internal sealed class LocalWeb
                     loopbackPort = context.Connection.LocalPort,
                     unavailableLoopbackPort = unavailablePort,
                     tailnetPort = peers.ServicePort,
-                    tailnetPortUnavailable = peers.ServicePortUnavailable
+                    tailnetPortUnavailable = peers.ServicePortUnavailable,
+                    firewallRepairAvailable = WindowsPeerFirewall.Available
                 },
                 defaultRamReserveMiB = defaultRamMiB,
                 defaultVramReserveMiB = LocalSettings.DefaultVramReserveMiB,
@@ -148,6 +149,8 @@ internal sealed class LocalWeb
                 throw new PeerFailure(409, "Choose a different port from the public HTTPS upstream.");
             await settings.UpdateAsync(current => current with { NodePort = update.Port }, token);
         }));
+        local.MapPost("/firewall/repair", (HttpContext context, CancellationToken _) => PeerRoutes.HandleAsync(context,
+            _ => WindowsPeerFirewall.RequestAsync(peers.ServicePort)));
         local.MapPut("/startup", (StartupUpdate update) =>
         {
             try

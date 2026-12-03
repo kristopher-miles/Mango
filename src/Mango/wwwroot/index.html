@@ -321,7 +321,8 @@
         <p id="node-port-help" class="muted">The saved port applies to local and Tailscale connections when Mango restarts. Update client addresses if you change it.</p>
         <button type="submit">Use this port</button>
         <p id="node-port-feedback" class="field-status" role="status"></p>
-      </form></section></section>
+      </form><div id="windows-firewall" hidden><button id="firewall-repair" class="secondary" type="button">Repair Windows firewall</button>
+        <p id="firewall-feedback" class="field-status" role="status"></p></div></section></section>
 <section data-page="system/updates" class="page " hidden><section class="panel settings-panel"><h2>Mango updates</h2><p id="release-status" class="muted"></p><form id="maintenance">
           <label class="check"><input name="daily" type="checkbox"> Check for safe updates daily</label>
           <label class="check"><input name="deferred" type="checkbox"> Defer daily updates</label>

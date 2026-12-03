@@ -27,6 +27,14 @@ For Strata Desktop or Terminal, prepare a model before connecting. Select **Stra
 
 Password recovery uses the recovery record to replace the master password while preserving inference keys and logs. Full network reset invalidates keys, clears managed log history and requires peers to reenroll. It preserves reusable model settings and benchmarks.
 
+## Repair the Windows firewall for Mango
+
+If a node answers a Tailscale ping but its Mango TCP port times out, open the local Mango dashboard on that Windows computer. Go to **System → Ports → Repair Windows firewall** and approve Windows administrator access. The equivalent same-user command is `Mango.Cli.exe admin firewall repair`.
+
+Mango uses the installed executable, the active Tailscale adapter, and the running peer port. It prepares an inbound TCP rule scoped to Mango and the Tailscale address ranges. When a broad local Mango TCP deny conflicts with that rule, Mango preserves the deny for traffic outside the peer listener. Windows organization policy still governs whether local rules apply. Repeat the repair if the peer port or Tailscale adapter changes.
+
+From another enrolled node, confirm the repaired node responds at its Tailscale address on the peer port. Then run **System → Updates → Update clients** and check the node's reported state.
+
 ## Replace or remove the package
 
 If you installed v0.0.1, replace it manually once to get the updater. Quit Mango and extract the new ZIP into a fresh folder. Reenable **Start Mango when I sign in** from the new executable if its path changed. Keep the application in a dedicated, writable folder on a local drive, and keep its data directory separate.

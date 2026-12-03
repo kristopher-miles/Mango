@@ -305,6 +305,7 @@ function renderNodePort(state) {
   if (state.tailnetPortUnavailable)
     warnings.push(`Tailscale port ${state.tailnetPort} is unavailable.`);
   const notice = document.querySelector("#node-port-conflict");
+  document.querySelector("#windows-firewall").hidden = !state.firewallRepairAvailable;
   notice.textContent = warnings.join(" "); notice.hidden = warnings.length === 0;
   document.querySelector("#node-port-current").textContent = state.unavailableLoopbackPort === null
     ? `Local port ${state.loopbackPort} · Tailscale port ${state.tailnetPort}` : `Tailscale port ${state.tailnetPort}`;
@@ -323,6 +324,12 @@ nodePortForm.addEventListener("submit", event => {
     nodePortForm.reset();
     return `Port ${port} saved. Quit and reopen Mango to apply it.`;
   });
+});
+document.querySelector("#firewall-repair").addEventListener("click", event => {
+  perform(event.currentTarget, document.querySelector("#firewall-feedback"), async () => {
+    const result = await api("firewall/repair", null, "POST");
+    return result.message;
+  }, "Approve Windows administrator access to apply the firewall repair…");
 });
 document.querySelector("#settings-memory").elements.acceptReducedReserve.addEventListener("change", () => { syncLocalPreferences(); settingsWriter?.flush(); });
 async function loadRelease() {

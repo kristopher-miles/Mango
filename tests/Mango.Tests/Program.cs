@@ -75,6 +75,7 @@ try
     if (args is ["--strata-checks"]) { await StrataChecks.RunAsync(directory); return; }
     if (args is ["--shared-alias-checks"]) { await PeerChecks.RunSharedAliasAsync(directory); return; }
     if (args is ["--update-checks"]) { await PeerChecks.TestUpdateAsync(directory); Console.WriteLine("Update checks passed."); return; }
+    if (args is ["--firewall-checks"]) { TestFirewallScopes(); Console.WriteLine("Firewall checks passed."); return; }
     if (args is ["--peer-recovery-checks"]) { await PeerChecks.RunRecoveryAsync(directory); return; }
     if (args is ["--provider-recovery-checks"]) { await ProviderRecoveryChecks.RunAsync(directory); return; }
     if (args is ["--startup-recovery-checks"]) { await StartupRecoveryChecks.RunAsync(directory); return; }
@@ -83,6 +84,7 @@ try
     await StartupRecoveryChecks.RunAsync(directory);
     await SettlementChecks.RunAsync(directory);
     TestDefaults();
+    TestFirewallScopes();
     await WebUiChecks.RunAsync(directory);
     await TestHostAsync(directory);
     await ProviderChecks.RunAsync();
@@ -111,6 +113,45 @@ static void TestDefaults()
     Check(LocalSettings.DefaultRamReserveMiB(128 * gib) == 5120, "RAM maximum");
     Check(LocalSettings.DefaultVramReserveMiB == 1024, "Flat VRAM default");
     Check(new LocalSettings().CooldownSeconds == 300, "Five-minute cooldown");
+}
+
+static void TestFirewallScopes()
+{
+    foreach (var (inside, address, outside) in new[]
+    {
+        ("100.64.0.0/10", "100.100.10.20", "100.128.0.1"),
+        ("fd7a:115c:a1e0::/48", "fd7a:115c:a1e0::1234", "fd7a:115c:a1e1::1")
+    })
+    {
+        var network = IPNetwork.Parse(inside);
+        var complement = WindowsPeerFirewall.Outside(network).ToArray();
+        var insideAddress = IPAddress.Parse(address);
+        var outsideAddress = IPAddress.Parse(outside);
+        Check(complement.Length == network.PrefixLength && complement.All(prefix => !prefix.Contains(insideAddress)) &&
+            complement.Count(prefix => prefix.Contains(outsideAddress)) == 1 &&
+            complement.SelectMany((left, index) => complement.Skip(index + 1).Select(right => (left, right)))
+                .All(pair => !pair.left.Contains(pair.right.BaseAddress) && !pair.right.Contains(pair.left.BaseAddress)),
+            "firewall scope partitions the address family around the Tailnet range");
+    }
+    Check(WindowsPeerFirewall.OutsidePorts([53781]) == "1-53780,53782-65535" &&
+        WindowsPeerFirewall.OutsidePorts([1, 53781, 53782, 65535]) == "2-53780,53783-65534",
+        "firewall port guard excludes exactly the authorized peer ports, including boundary ports");
+    if (OperatingSystem.IsWindows())
+    {
+        dynamic policy = Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FwPolicy2", throwOnError: true)!)!;
+        Check(((System.Collections.IEnumerable)policy.Rules).Cast<object>().Any(), "native Windows Firewall rules can be read");
+        var adapter = System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(Mango.Peers.Tailnet.IsWindowsAdapter);
+        if (adapter is not null)
+        {
+            dynamic candidate = Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.FWRule", throwOnError: true)!)!;
+            candidate.Protocol = 6;
+            candidate.Interfaces = new object[] { adapter.Name };
+            candidate.LocalAddresses = string.Join(',', WindowsPeerFirewall.Outside(Mango.Peers.Tailnet.Ipv4)
+                .Concat(WindowsPeerFirewall.Outside(Mango.Peers.Tailnet.Ipv6)));
+            Check(candidate.Interfaces is Array interfaces && interfaces.OfType<string>().SequenceEqual([adapter.Name]),
+                "Windows accepts the real adapter and both address complements on a candidate firewall rule");
+        }
+    }
 }
 
 static async Task TestHostAsync(string directory)
