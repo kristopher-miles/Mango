@@ -26,7 +26,7 @@ internal sealed record EndpointStatus(Guid Id, ProviderProfile Profile, Provider
 internal sealed record CatalogView(EndpointStatus[] Endpoints, Deployment[] Models, string? Selected, string? RecoveryWarning);
 internal sealed record ProviderLifecycle(string DeploymentId, bool Loading, TimeSpan Elapsed);
 internal sealed record ReleasedEndpoint(Guid Id, int? StoppedProcess);
-internal sealed record ReleaseResult(ReleasedEndpoint[] Released, string? Error = null, bool AwaitingStop = false);
+internal sealed record ReleaseResult(ReleasedEndpoint[] Released, string? Error = null);
 internal sealed record ServingPlacement(Deployment Model, EndpointStatus Endpoint, ResourceBudget? Budget, Workload Workload);
 internal sealed record ExecutionResult(bool Settled, ProviderFailure? Failure, ProviderExecution? Timing,
     bool RetryBeforeSubmission = false);
@@ -80,7 +80,6 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         uncertainModels.Select(item => (item.Value, item.Key)).ToArray();
 
     public bool HasUnsettled(string deployment) => uncertainModels.ContainsKey(deployment);
-    internal bool HasActiveRequests => !activeModels.IsEmpty;
     internal CatalogView ResourceView
     {
         get
@@ -657,7 +656,6 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
     private bool OtherModeHasWork(CatalogView snapshot, Deployment target) =>
         snapshot.Models.Any(model => DifferentLocalMode(model, target) &&
             (activeModels.ContainsKey(model.Id) || HasUnsettled(model.Id) || model.Model.Instances.Any(instance => instance.Busy) ||
-                startupWork.GetValueOrDefault(model.EndpointId)?.ReachableOrObserved == true &&
                 StartupBlocker(model, snapshot, load: false) is not null));
 
     internal const string ModeSwitchWait = "Waiting for the other resource mode to release its resident models.";
@@ -1118,7 +1116,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                     if (!owned)
                         await RefreshOneAsync(endpoint.Id, deadline.Token);
                     if (!owned && startupWork.ContainsKey(endpoint.Id))
-                        return new(released.ToArray(), StartupWorkWait, AwaitingStop: true);
+                        return new(released.ToArray(), StartupWorkWait);
                     while (!owned && uncertainModels.Any(item => item.Value == endpoint.Id && (includeYolo || !IsYolo(item.Key)) &&
                         uncertainLoads.ContainsKey(item.Key) &&
                         !View.Models.Any(model => model.Id == item.Key && model.Instance is not null)))
@@ -1137,7 +1135,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                                 .All(pid => !WindowsObservation.ProcessExists(pid)) ?? true) &&
                             await llama.IsLaunchPortFreeAsync(deadline.Token))
                             continue;
-                        return new(released.ToArray(), "Mango could not verify that the managed provider released its models.");
+                        return new(released.ToArray(), $"Mango could not verify release because the {endpoint.Profile} provider was unreachable.");
                     }
                     if (models.Length == 0 && !owned && !uncertain)
                         continue;
@@ -1164,7 +1162,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                     if ((!owned && !refreshed.Endpoints.Any(item => item.Id == endpoint.Id && item.Online)) ||
                         refreshed.Models.Any(item => item.EndpointId == endpoint.Id && item.Instance is not null && item.Model.Origin != ModelOrigin.LmLink && (includeYolo || !item.Yolo)) ||
                         !owned && uncertainModels.Any(item => item.Value == endpoint.Id && (includeYolo || !IsYolo(item.Key))))
-                        return new(released.ToArray(), "Mango could not verify that the managed provider released its models.");
+                        return new(released.ToArray(), $"Mango could not verify release after requesting unload from the {endpoint.Profile} provider.");
                     released.Add(new(endpoint.Id, owned ? ownedPid : null));
                 }
                 var remaining = uncertainModels.Where(item => includeYolo || !IsYolo(item.Key)).Select(item => item.Value)
@@ -1172,9 +1170,9 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                 foreach (var endpoint in remaining)
                     await RefreshOneAsync(endpoint, deadline.Token);
                 if (uncertainModels.Where(item => includeYolo || !IsYolo(item.Key)).Select(item => item.Value).Except(released.Select(item => item.Id)).Any())
-                    return new(released.ToArray(), "An attached provider has not confirmed that its request stopped.", AwaitingStop: true);
+                    return new(released.ToArray(), "An attached provider has not confirmed that its request stopped.");
                 if (!startupWork.IsEmpty)
-                    return new(released.ToArray(), StartupWorkWait, AwaitingStop: true);
+                    return new(released.ToArray(), StartupWorkWait);
                 return new(released.ToArray());
             }
             finally { ReleaseOperation(); }
@@ -1333,7 +1331,6 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                 : previous ?? new ProviderInventory(null, [], false, false, false);
             observations[id] = new(fallback, error.Message, DateTimeOffset.UtcNow, error.AllocationFailure,
                 error.Status is 401 or 403, error.ConnectionRefused);
-            CheckFailedStartupInventory(id, adapter, error);
             if (adapter is not StrataAdapter && settleOwnedExit && fallback.CanLoad && !adapter.OwnedProcessId.HasValue && previous?.CanStop == true &&
                 (resources?.Observation?.Workers.GetValueOrDefault(id)?.Processes.All(pid => !WindowsObservation.ProcessExists(pid)) ?? true))
                 foreach (var key in uncertainModels.Where(pair => pair.Value == id).Select(pair => pair.Key).ToArray())

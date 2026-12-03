@@ -207,7 +207,9 @@ async function loadResources() {
     resourceView = await api("resources");
     const state = resourceView.status, reading = resourceView.observation;
     resourceHistory.add(reading);
-    document.querySelector("#resource-state").textContent = `${stateNames[state.state]}${state.reason ? ` · ${state.reason}` : ""}${state.quietUntil ? ` · Until ${new Date(state.quietUntil).toLocaleTimeString()}` : ""}`;
+    const stateLine = document.querySelector("#resource-state");
+    const description = `${stateNames[state.state]}${state.reason ? ` · ${state.reason}` : ""}${state.quietUntil ? ` · Until ${new Date(state.quietUntil).toLocaleTimeString()}` : ""}`;
+    if (stateLine.textContent !== description) stateLine.textContent = description;
     document.querySelector("#resource-release").hidden = state.state !== "fault";
     document.querySelector("#resource-observation").textContent = reading ? [`Free RAM ${bytes(reading.freeRam)}`, `External CPU ${percent(reading.externalCpu)}`, `External GPU ${percent(reading.externalGpu)}`,
       ...reading.devices.map(device => device.integrated ? `${device.name} uses shared RAM` : `${device.name}: ${bytes(device.usedBytes)} of ${bytes(device.totalBytes)}`), reading.limitation, resourceView.recoveryWarning].filter(Boolean).join(" · ") : "Waiting for Windows observations.";

@@ -9,11 +9,7 @@ internal sealed partial class ResourceProtection : IDisposable
     internal const long MiB = 1024 * 1024;
     private static readonly TimeSpan Sustained = TimeSpan.FromSeconds(10);
     private static readonly TimeSpan BenchmarkIdle = TimeSpan.FromMinutes(5);
-    private const string DedicatedMemoryPressure = "Dedicated memory pressure on ";
-    private const string HostMemoryPressure = "Host RAM is below the reserve or above its pressure cutoff.";
-    private const string CommitPressure = "Windows commit headroom is too low to keep the Strata runtime loaded.";
-    private const string ShutdownSettlement = "A provider was still settling during shutdown.";
-    private const string LegacySettlement = "Verifying unfinished provider work.";
+    private const string ExternalActivity = "Sustained external CPU or GPU activity.";
     private readonly object sync = new();
     private readonly SnapshotFile<LocalSettings> settings;
     private readonly SnapshotFile<ResourceData> store;
@@ -39,12 +35,9 @@ internal sealed partial class ResourceProtection : IDisposable
     private DateTimeOffset lastClient;
     private ResourceEvent? lastEvent;
     private bool withdraw;
-    private string? withdrawalReason;
     private WithdrawalCause withdrawalCause;
     private Task<ReleaseResult>? release;
     private ResourceObservation? beforeRelease;
-    private long? recoverableReleaseSample;
-    private DateTimeOffset? recoverableReleaseAt;
     private CancellationTokenSource? benchmarkStop;
     private Task? benchmark;
     private BenchmarkPolicy policy;
@@ -75,57 +68,20 @@ internal sealed partial class ResourceProtection : IDisposable
         lastClient = clock.GetUtcNow();
         unsafePlacements.UnionWith(store.Value.Unsafe);
         policy = settings.Value.BenchmarkPolicy;
-        var hold = store.Value.Hold;
-        if (hold is { Cause: WithdrawalCause.Safety } && (hold.Reason is HostMemoryPressure or CommitPressure ||
-            hold.Reason.StartsWith(DedicatedMemoryPressure, StringComparison.Ordinal)))
-        {
-            hold = hold.Pending is { Length: > 0 }
-                ? hold with { State = ContributionState.Withdrawing, Reason = LegacySettlement }
-                : null;
-            await store.UpdateAsync(data => data with { Hold = hold });
-        }
-        withdrawalCause = hold?.Cause ?? WithdrawalCause.Safety;
-        if (hold is not null)
-            status = new(hold.State, hold.Reason, null);
-        else if (settings.Value.Role == LocalRole.Contributor)
+        if (settings.Value.Role == LocalRole.Contributor)
             status = new(ContributionState.Contributor, null, null);
-        if (hold?.State == ContributionState.Withdrawing && !IsStartupHistory(hold) ||
-            hold?.State != ContributionState.Fault && settings.Value.Role == LocalRole.Leech)
-            BeginWithdrawal(hold?.Reason ?? "Local leech mode is enabled.");
+        else
+            BeginWithdrawal("Local leech mode is enabled.");
         settings.Changed += SettingsChanged;
     }
 
-    private static bool IsStartupHistory(ResourceHold? hold) =>
-        hold is { State: ContributionState.Withdrawing, Cause: WithdrawalCause.Safety,
-            Reason: ShutdownSettlement or LegacySettlement };
-
     internal async Task InspectStartupAsync(ProviderCatalog providers, CancellationToken cancellation)
     {
-        var hold = store.Value.Hold;
-        var missingLoads = await providers.InspectStartupAsync(hold?.Pending ?? [], cancellation);
+        await providers.InspectStartupAsync(cancellation);
         await SampleAndApplyAsync(() => providers.ResourceView, cancellation);
-        bool replaceHistoricalHold;
-        lock (sync)
-        {
-            replaceHistoricalHold = !withdraw && settings.Value.Role == LocalRole.Contributor && (IsStartupHistory(hold) ||
-                missingLoads && providers.StartupEvidence.Length == 0 &&
-                hold is { State: ContributionState.Fault, Cause: WithdrawalCause.Safety, Reason: ProviderCatalog.ReleaseDeadline });
-            if (replaceHistoricalHold)
-                SetStatus(new(ContributionState.Contributor, null, null));
-        }
-        if (replaceHistoricalHold)
-            await SaveHoldAsync(StartupHistory(providers));
         lock (sync)
             startupInspectionPending = false;
         Changed?.Invoke();
-    }
-
-    private static ResourceHold? StartupHistory(ProviderCatalog providers)
-    {
-        var evidence = providers.StartupEvidence;
-        return evidence.Length == 0 ? null :
-            new(ContributionState.Withdrawing, ShutdownSettlement, evidence.OrderBy(item => item.Deployment, StringComparer.Ordinal)
-                .ThenBy(item => item.Endpoint).Take(ProviderLimits.MaxModels).ToArray());
     }
 
     private void SettingsChanged()
@@ -136,6 +92,8 @@ internal sealed partial class ResourceProtection : IDisposable
                 foreach (var lease in reservations.Where(item => item.Yolo)) RequestCancel(lease.Stop);
             if (settings.Value.Role == LocalRole.Leech && status.State is not (ContributionState.ManualLeech or ContributionState.Fault))
                 BeginWithdrawal("Local leech mode is enabled.");
+            else if (settings.Value.Role == LocalRole.Contributor && status.State is ContributionState.ManualLeech or ContributionState.Fault)
+                SetStatus(new(ContributionState.Contributor, null, null));
             var next = settings.Value.BenchmarkPolicy;
             if (policy != next)
             {
@@ -444,17 +402,6 @@ internal sealed partial class ResourceProtection : IDisposable
                     await release;
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
-            var pending = Pending(providers);
-            if (withdraw)
-                await SaveHoldAsync(new(ContributionState.Withdrawing,
-                    withdrawalReason ?? ShutdownSettlement, pending, withdrawalCause));
-            else if (pending.Length != 0)
-            {
-                var current = Status;
-                await SaveHoldAsync(current.State is ContributionState.Fault or ContributionState.Cooldown
-                    ? new(current.State, current.Reason!, pending, withdrawalCause)
-                    : new(ContributionState.Withdrawing, ShutdownSettlement, pending));
-            }
         }
     }
 
@@ -500,13 +447,10 @@ internal sealed partial class ResourceProtection : IDisposable
             foreach (var item in reservations.Where(item => item.Settled && item.Sample < sampleNumber).ToArray())
                 Remove(item);
             ObserveBenchmark(latest);
-            // Only sustained, attributable external usage earns the user-activity delay,
-            // including when it overlaps a safety withdrawal or release fault.
+            // Only sustained, attributable external usage starts an automatic pause.
             var external = current.ActivityMonitoring && latest.WorkerAttribution &&
                 (latest.ExternalCpu >= current.CpuCutoffPercent || latest.ExternalGpu >= current.GpuCutoffPercent);
             highSince = external ? highSince ?? latest.At : null;
-            if (latest.At - highSince >= Sustained)
-                withdrawalCause = WithdrawalCause.ExternalActivity;
             if (status.State == ContributionState.Fault)
                 return;
             if (current.Role == LocalRole.Leech)
@@ -531,21 +475,21 @@ internal sealed partial class ResourceProtection : IDisposable
                     status = status with { QuietUntil = until };
                 return;
             }
-            if (withdrawalCause == WithdrawalCause.ExternalActivity)
-                BeginWithdrawal("Sustained external CPU or GPU activity.");
+            if (latest.At - highSince >= Sustained)
+                BeginWithdrawal(ExternalActivity, WithdrawalCause.ExternalActivity);
             else if (status.State is ContributionState.ManualLeech or ContributionState.Withdrawing)
                 SetStatus(new(ContributionState.Contributor, null, null));
         }
     }
 
-    private void BeginWithdrawal(string reason)
+    private void BeginWithdrawal(string reason, WithdrawalCause cause = WithdrawalCause.Safety)
     {
         lock (sync)
         {
             if (withdraw || release is not null)
                 return;
             withdraw = true;
-            withdrawalReason = reason;
+            withdrawalCause = cause;
             quietSince = null;
             lastEvent = new(clock.GetUtcNow(), reason, reservations.Any(item => item.Running && item.Work == ResourceWork.Load),
                 reservations.Any(item => item.Running && item.Work != ResourceWork.Load),
@@ -560,8 +504,6 @@ internal sealed partial class ResourceProtection : IDisposable
 
     private void SetStatus(ResourceStatus next)
     {
-        if (next.State == ContributionState.Fault)
-            recoverableReleaseSample = null;
         if (status == next)
             return;
         if (next.State == ContributionState.Contributor)
@@ -572,28 +514,9 @@ internal sealed partial class ResourceProtection : IDisposable
 
     internal async Task AdvanceWithdrawalAsync(ProviderCatalog providers, CancellationToken cancellation)
     {
-        lock (sync)
-        {
-            // Retry only transient verification holds, using a newer, current, quiet sample.
-            // Native stop/unload evidence is still obtained by the normal release path below.
-            if (status.State == ContributionState.Fault && recoverableReleaseSample is { } failedSample &&
-                sampleNumber > failedSample && settings.Value.Role == LocalRole.Contributor &&
-                observed is { } latest && latest.At > recoverableReleaseAt &&
-                !(latest.WorkerAttribution && (latest.ExternalCpu >= settings.Value.CpuCutoffPercent || latest.ExternalGpu >= settings.Value.GpuCutoffPercent)) &&
-                !reservations.Any(item => item.Running) && !providers.HasActiveRequests &&
-                !providers.View.Models.Any(item => item.Instance?.Busy == true))
-            {
-                recoverableReleaseSample = null;
-                BeginWithdrawal("Checking that managed inference resources have been released.");
-            }
-        }
         if (withdraw && release is null)
         {
             beforeRelease = observed;
-            foreach (var pending in store.Value.Hold?.Pending ?? [])
-                if (pending.OwnedProcesses.Length != 0 && pending.OwnedProcesses.All(pid => !WindowsObservation.ProcessExists(pid)))
-                    ConfirmReleased(providers, pending.Endpoint);
-            await SaveHoldAsync(new(ContributionState.Withdrawing, withdrawalReason!, Pending(providers), withdrawalCause));
             release = providers.ReleaseManagedAsync(cancellation, includeYolo: true);
             _ = release.ContinueWith(_ => Signal(), TaskScheduler.Default);
             return;
@@ -604,35 +527,27 @@ internal sealed partial class ResourceProtection : IDisposable
             string? error = result.Error;
             lock (sync)
             {
-                error ??= VerifyRelease(result, beforeRelease, observed);
-                if (error is null)
-                    foreach (var endpoint in result.Released)
+                foreach (var endpoint in result.Released)
+                {
+                    var verification = VerifyRelease(endpoint, beforeRelease, observed);
+                    if (verification is null)
                         ConfirmReleased(providers, endpoint.Id);
+                    else
+                        error ??= verification;
+                }
                 release = null;
                 withdraw = false;
-                if (error is not null)
-                    SetStatus(new(ContributionState.Fault, error, null));
-                else if (settings.Value.Role == LocalRole.Leech)
-                    SetStatus(new(ContributionState.ManualLeech, withdrawalReason, null));
+                if (error is not null && lastEvent is { } activity)
+                    lastEvent = activity with { At = clock.GetUtcNow(), Reason = error };
+                if (settings.Value.Role == LocalRole.Leech)
+                    SetStatus(error is null ? new(ContributionState.ManualLeech, "Local leech mode is enabled.", null) :
+                        new(ContributionState.Fault, error, null));
                 else if (withdrawalCause == WithdrawalCause.ExternalActivity)
-                    SetStatus(new(ContributionState.Cooldown, withdrawalReason, null));
+                    SetStatus(new(ContributionState.Cooldown, error is null ? ExternalActivity : $"{ExternalActivity} {error}", null));
                 else
                     SetStatus(new(ContributionState.Contributor, null, null));
-                recoverableReleaseSample = error is not null && (result.Error is null || result.AwaitingStop)
-                    ? sampleNumber : null;
-                recoverableReleaseAt = clock.GetUtcNow();
             }
         }
-        var current = Status;
-        var prior = store.Value.Hold;
-        var hold = current.State is ContributionState.Cooldown or ContributionState.Fault
-            ? new ResourceHold(current.State, current.Reason!, current.State == ContributionState.Fault ? Pending(providers) :
-                StartupHistory(providers)?.Pending, withdrawalCause)
-            : StartupHistory(providers);
-        if (!withdraw && (prior?.State != hold?.State || prior?.Reason != hold?.Reason || prior?.Cause != hold?.Cause ||
-                !(prior?.Pending ?? []).Select(item => (item.Deployment, item.Loading, Pids: string.Join(",", item.OwnedProcesses)))
-                    .SequenceEqual((hold?.Pending ?? []).Select(item => (item.Deployment, item.Loading, Pids: string.Join(",", item.OwnedProcesses))))))
-            await SaveHoldAsync(hold);
     }
 
     private void ConfirmReleased(ProviderCatalog providers, Guid endpoint)
@@ -645,65 +560,22 @@ internal sealed partial class ResourceProtection : IDisposable
         }
     }
 
-    private PendingRelease[] Pending(ProviderCatalog providers)
-    {
-        lock (sync)
-        {
-            var endpoints = providers.View.Endpoints;
-            var startup = providers.StartupEvidence.ToDictionary(item => (item.Endpoint, item.Deployment));
-            var pending = reservations.Where(item => !item.Settled).Select(item => (item.Endpoint, item.Deployment))
-                .Concat(providers.Unsettled).Concat(startup.Values.Select(item => (item.Endpoint, item.Deployment)))
-                .Distinct().OrderBy(item => item.Deployment, StringComparer.Ordinal).Take(ProviderLimits.MaxModels);
-            return pending.Select(item =>
-            {
-                var root = endpoints.FirstOrDefault(endpoint => endpoint.Id == item.Endpoint)?.OwnedProcessId;
-                var prior = startup.GetValueOrDefault(item) ??
-                    store.Value.Hold?.Pending?.FirstOrDefault(value => value.Deployment == item.Deployment);
-                var tree = root is { } pid
-                    ? (observed?.Workers.GetValueOrDefault(item.Endpoint)?.Processes ?? []).Append(pid).Distinct().Take(256).ToArray()
-                    : prior?.OwnedProcesses ?? [];
-                return new PendingRelease(item.Endpoint, item.Deployment, tree,
-                    providers.HasUnsettledLoad(item.Deployment) || startup.GetValueOrDefault(item)?.Loading == true || reservations.Any(reservation =>
-                        reservation.Deployment == item.Deployment && reservation.Work == ResourceWork.Load && !reservation.Settled));
-            }).ToArray();
-        }
-    }
-
-    private async Task SaveHoldAsync(ResourceHold? hold)
-    {
-        try { await store.UpdateAsync(data => data with { Hold = hold }); }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
-        {
-            lock (sync)
-            {
-                recoverableReleaseSample = null;
-                SetStatus(new(ContributionState.Fault, "Mango could not save the local resource safety state.", null));
-            }
-        }
-    }
-
     private bool ReliableReleaseObservation(ResourceObservation value) =>
         value.At <= clock.GetUtcNow() && clock.GetUtcNow() - value.At <= TimeSpan.FromSeconds(settings.Value.SampleSeconds + 5) &&
         value.TotalRam > 0 && value.Hardware is not null && value.WorkerAttribution &&
         value.ExternalCpu is not null && value.ExternalGpu is not null &&
         value.Devices.All(device => device.Integrated || device.TotalBytes is not null && device.UsedBytes is not null);
 
-    private static string? VerifyRelease(ReleaseResult result, ResourceObservation? before, ResourceObservation? after)
+    private static string? VerifyRelease(ReleasedEndpoint endpoint, ResourceObservation? before, ResourceObservation? after)
     {
-        foreach (var endpoint in result.Released)
-        {
-            var prior = before?.Workers.GetValueOrDefault(endpoint.Id);
-            var remaining = after?.Workers.GetValueOrDefault(endpoint.Id);
-            if (endpoint.StoppedProcess is { } stopped)
-            {
-                if (new[] { stopped }.Concat(prior?.Processes ?? []).Concat(remaining?.Processes ?? [])
-                    .Distinct().Any(WindowsObservation.ProcessExists))
-                    return "A worker from the managed provider tree is still running.";
-                if (remaining is not null)
-                    System.Diagnostics.Trace.TraceWarning("A stopped provider has a stale worker observation; all tracked processes are gone.");
-            }
-
-        }
+        if (endpoint.StoppedProcess is not { } stopped) return null;
+        var prior = before?.Workers.GetValueOrDefault(endpoint.Id);
+        var remaining = after?.Workers.GetValueOrDefault(endpoint.Id);
+        if (new[] { stopped }.Concat(prior?.Processes ?? []).Concat(remaining?.Processes ?? [])
+            .Distinct().Any(WindowsObservation.ProcessExists))
+            return "A worker from the managed provider tree is still running.";
+        if (remaining is not null)
+            System.Diagnostics.Trace.TraceWarning("A stopped provider has a stale worker observation; all tracked processes are gone.");
         return null;
     }
 
@@ -725,7 +597,7 @@ internal sealed partial class ResourceProtection : IDisposable
     public void RetryRelease()
     {
         lock (sync)
-            if (status.State == ContributionState.Fault)
+            if (settings.Value.Role == LocalRole.Leech && status.State == ContributionState.Fault)
                 BeginWithdrawal("Checking that managed inference resources have been released.");
     }
 

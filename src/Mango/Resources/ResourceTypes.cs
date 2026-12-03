@@ -26,9 +26,6 @@ internal readonly record struct Workload(InferenceOperation Operation, long Unit
 internal sealed record LoadPeak(long? RamBytes, Dictionary<string, long> DeviceBytes);
 internal sealed record ResourceBudget(string Deployment, string Configuration, string? Runtime, Workload Workload,
     MemoryCost Load, MemoryCost Execute, bool AllowOverlap, int ParallelSlots = 1, bool AllowAttached = false, bool Estimated = false, LoadPeak? LoadOverride = null);
-internal sealed record PendingRelease(Guid Endpoint, string Deployment, int[] OwnedProcesses, bool Loading = false);
-internal sealed record ResourceHold(ContributionState State, string Reason, PendingRelease[]? Pending = null,
-    WithdrawalCause Cause = WithdrawalCause.Safety);
 internal sealed record ResourceEvent(DateTimeOffset At, string Reason, bool Loading, bool Running,
     long? FreeRamBytes, double? ExternalCpu, double? ExternalGpu);
 
@@ -40,10 +37,9 @@ internal sealed record BenchmarkProfile(string Deployment, string Configuration,
 internal sealed record BenchmarkSpeed(DateTimeOffset At, double? TokensPerSecond, string? Error,
     TimeSpan? Elapsed = null, int? PromptTokens = null, int Attempts = 0, bool? ProviderGenerationRate = null,
     TimeSpan? FirstToken = null, int? OutputTokens = null);
-internal sealed record ResourceData(ResourceBudget[] Budgets, BenchmarkProfile[] Profiles, string[] Unsafe,
-    ResourceHold? Hold)
+internal sealed record ResourceData(ResourceBudget[] Budgets, BenchmarkProfile[] Profiles, string[] Unsafe)
 {
-    public static readonly ResourceData Empty = new([], [], [], null);
+    public static readonly ResourceData Empty = new([], [], []);
 }
 
 internal sealed record ResourceStatus(ContributionState State, string? Reason, DateTimeOffset? QuietUntil);

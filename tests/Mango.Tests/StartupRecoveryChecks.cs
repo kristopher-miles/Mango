@@ -48,12 +48,12 @@ internal static class StartupRecoveryChecks
         }
         if (removeArtifact)
             File.Delete(gguf);
-        var stored = new SnapshotFile<ResourceData>(Path.Combine(directory, "resources.json"), _ => null);
-        var missingAndStopped = removeArtifact && !liveWorker;
-        var evidence = new PendingRelease(ownedId, deployment, liveWorker ? [Environment.ProcessId] : [], Loading: true);
-        var hold = missingAndStopped ? new ResourceHold(ContributionState.Fault, ProviderCatalog.ReleaseDeadline, [evidence]) :
-            new ResourceHold(ContributionState.Withdrawing, Shutdown, [evidence]);
-        await stored.LoadAsync(ResourceData.Empty with { Hold = hold });
+        var state = removeArtifact ? "fault" : "withdrawing";
+        var reason = removeArtifact ? ProviderCatalog.ReleaseDeadline : Shutdown;
+        await File.WriteAllTextAsync(Path.Combine(directory, "resources.json"), $$$"""
+            {"budgets":[],"profiles":[],"unsafe":[],"hold":{"state":"{{{state}}}","reason":"{{{reason}}}",
+            "pending":[{"endpoint":"{{{ownedId}}}","deployment":"{{{deployment}}}","ownedProcesses":[{{{(liveWorker ? Environment.ProcessId.ToString() : "")}}}],"loading":true}]}}
+            """);
         using var resources = Protection(directory, settings);
         await resources.InitializeAsync(requireStartupInspection: true);
         await using var providers = new ProviderCatalog(directory, resources);
@@ -62,8 +62,7 @@ internal static class StartupRecoveryChecks
         await resources.InspectStartupAsync(providers, default);
         Check(resources.Status.State == ContributionState.Contributor && !resources.HasWork(ownedId) &&
             !resources.HasWork(warmId), "startup reconciles without reviving a resource reservation");
-        Check(providers.StartupEvidence.Length == (missingAndStopped ? 0 : 1),
-            "only missing files plus verified absence clear the old load");
+        Check(providers.StartupEvidence.Length == 0, "startup ignores old load blocks and recorded process IDs");
         Check(providers.View.Models.Single(item => item.Id == deployment) is { Online: false } configured &&
             configured.Model.Installed == !removeArtifact, "offline configured model keeps accurate installed diagnostic");
         var resident = providers.View.Models.Single(model => model.EndpointId == warmId);
@@ -77,9 +76,6 @@ internal static class StartupRecoveryChecks
         Check((await started.Execute!(context, default)).Failure is null && warm.Requests == 1 &&
             !resources.HasWork(warmId) && warm.Lifecycle == 0,
             "fresh request executes once on the existing instance and settles its new reservation");
-        await stored.LoadAsync(ResourceData.Empty);
-        Check(missingAndStopped ? stored.Value.Hold is null : stored.Value.Hold?.Pending?.Single().Loading == true,
-            "only unresolved evidence remains durable after startup");
     }
 
     private static async Task CheckResidentAsync(string directory)
@@ -102,7 +98,7 @@ internal static class StartupRecoveryChecks
         await providers.InitializeAsync();
         await resources.InspectStartupAsync(providers, default);
         using var request = await PayloadAsync(native.Key);
-        Check(providers.StartupEvidence.Single().Deployment == deployment &&
+        Check(providers.StartupEvidence.Single() == deployment &&
             providers.View.Models.Single().Instance is not null && !resources.HasWork(endpoint) &&
             providers.TryStart(request, deployment).Status == AdmissionStatus.Wait,
             "a fresh busy native resident remains fenced without disk history or an old reservation");
@@ -117,9 +113,9 @@ internal static class StartupRecoveryChecks
             await using var reopenedProviders = new ProviderCatalog(directory, reopened);
             await reopenedProviders.InitializeAsync();
             await reopened.InspectStartupAsync(reopenedProviders, default);
-            Check(reopened.ServingAllowed && !reopened.HasWork(endpoint) && reopenedProviders.StartupEvidence.Length == 1 &&
+            Check(reopened.ServingAllowed && !reopened.HasWork(endpoint) && reopenedProviders.StartupEvidence.Length == 0 &&
                 reopenedProviders.View.Endpoints.Single().Online == false,
-                "failed initial inventory scopes historical uncertainty to the affected provider");
+                "restart drops the previous observation and reports current provider reachability");
         }
         native.FailInventory = false;
         native.Busy = null;

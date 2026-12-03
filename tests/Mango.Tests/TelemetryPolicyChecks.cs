@@ -38,8 +38,10 @@ internal static class TelemetryPolicyChecks
         for (var i = 0; i < 4; i++) await resources.SampleAndApplyAsync(() => providers.View, default);
         if (!resources.ServingAllowed) failures.Add("Sampling exceptions keep an expired user cooldown blocked.");
         var heldDirectory = Directory.CreateDirectory(Path.Combine(root, "telemetry-hard-hold")).FullName;
-        await new SnapshotFile<ResourceData>(Path.Combine(heldDirectory, "resources.json"), _ => null)
-            .LoadAsync(ResourceData.Empty with { Hold = new(ContributionState.Fault, "Synthetic native release failure") });
+        await File.WriteAllTextAsync(Path.Combine(heldDirectory, "resources.json"), """
+            {"budgets":[],"profiles":[],"unsafe":[],"hold":{"state":"fault",
+            "reason":"Mango could not verify that the managed provider released its models.","pending":[],"cause":"externalActivity"}}
+            """);
         using (var held = new ResourceProtection(heldDirectory, settings, (_, _) => throw new Win32Exception(),
             () => throw new Win32Exception(), clock))
         {
@@ -47,23 +49,8 @@ internal static class TelemetryPolicyChecks
             await using var heldProviders = new ProviderCatalog(heldDirectory, held);
             await heldProviders.InitializeAsync();
             await held.InspectStartupAsync(heldProviders, default);
-            if (held.Status.State != ContributionState.Fault || held.ServingAllowed)
-                failures.Add("Unavailable observation cleared a persisted hard hold.");
-        }
-        foreach (var hasPending in new[] { false, true })
-        {
-            var oldDirectory = Directory.CreateDirectory(Path.Combine(root, "legacy-pressure-" + hasPending)).FullName;
-            PendingRelease[] pending = hasPending ? [new(Guid.NewGuid(), new string('a', 64), [], Loading: true)] : [];
-            await new SnapshotFile<ResourceData>(Path.Combine(oldDirectory, "resources.json"), _ => null)
-                .LoadAsync(ResourceData.Empty with { Hold = new(ContributionState.Fault, "Dedicated memory pressure on fixture.", pending) });
-            using var migrated = new ResourceProtection(oldDirectory, settings, (_, _) => Sample(0), clock: clock);
-            await migrated.InitializeAsync();
-            if (hasPending ? migrated.Status.State != ContributionState.Withdrawing : !migrated.ServingAllowed)
-                failures.Add("Legacy pressure migration lost the distinction between a memory hold and unfinished work.");
-            var disk = new SnapshotFile<ResourceData>(Path.Combine(oldDirectory, "resources.json"), _ => null);
-            await disk.LoadAsync(ResourceData.Empty);
-            if (hasPending ? disk.Value.Hold?.Pending?.Single().Loading != true : disk.Value.Hold is not null)
-                failures.Add("Legacy pressure migration did not persist the expected release fence.");
+            if (held.Status.State != ContributionState.Contributor || !held.ServingAllowed)
+                failures.Add("Startup revived a prior release fault when sampling failed.");
         }
         var manualDirectory = Directory.CreateDirectory(Path.Combine(root, "telemetry-manual-hold")).FullName;
         var manualSettings = new SnapshotFile<LocalSettings>(Path.Combine(manualDirectory, "local-settings.json"), LocalSettings.Validate);
@@ -97,7 +84,7 @@ internal static class TelemetryPolicyChecks
         }
         foreach (var failure in failures) Console.WriteLine("POLICY GAP: " + failure);
         if (failures.Count != 0) throw new InvalidOperationException("Telemetry policy edge regressions failed: " + failures.Count);
-        Console.WriteLine("Telemetry startup, exception cooldown and hard/operator hold edge checks passed.");
+        Console.WriteLine("Telemetry startup, exception cooldown and operator role checks passed.");
     }
     public static async Task CheckNativeStopCrosscheckAsync()
     {
@@ -111,7 +98,7 @@ internal static class TelemetryPolicyChecks
         var verify = typeof(ResourceProtection).GetMethod("VerifyRelease",
             System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
         string? Verify(int stopped, int[] prior, int[] after) => (string?)verify.Invoke(null,
-            [new ReleaseResult([new ReleasedEndpoint(endpoint, stopped)]), Old(prior), Old(after)]);
+            [new ReleasedEndpoint(endpoint, stopped), Old(prior), Old(after)]);
         if (Verify(Environment.ProcessId, [], []) is null ||
             Verify(child.Id, [Environment.ProcessId], []) is null ||
             Verify(child.Id, [child.Id], [Environment.ProcessId]) is null)

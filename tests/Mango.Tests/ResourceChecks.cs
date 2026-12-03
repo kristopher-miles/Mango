@@ -280,12 +280,13 @@ internal static class ResourceChecks
         Check(resources.ServingAllowed && Profile(model.Id).ValueKind == JsonValueKind.Null,
             "runtime fingerprint invalidates only matching placement evidence");
 
-        await settings.UpdateAsync(value => value with { Role = LocalRole.Leech });
+        await settings.UpdateAsync(value => value with { Role = LocalRole.Leech, BenchmarkPolicy = BenchmarkPolicy.Never });
         await resources.AdvanceWithdrawalAsync(providers, default);
         await resources.AdvanceWithdrawalAsync(providers, default);
         Check(resources.Status.State == ContributionState.ManualLeech, "manual withdrawal releases admissions and remains manual");
         Tick(500);
         Check(resources.Status.State == ContributionState.ManualLeech, "quiet cooldown never clears manual leech");
+        await EventuallyAsync(() => !resources.BenchmarkOccupiesSlot);
         using (var restarted = new ResourceProtection(directory, settings, (_, now) => Sample(now), () => ((ulong)Total, (ulong)free), clock))
         {
             await restarted.InitializeAsync();
@@ -714,6 +715,8 @@ internal static class ResourceChecks
         await providers.InitializeAsync();
         await providers.ConfigureAsync(new(null, ProviderProfile.LmStudio, ProviderMode.Managed,
             fixture.Urls.Single(), null, false, null, null), default);
+        var deployment = providers.View.Models.Single();
+        await providers.SetYoloAsync(deployment.Id, new(true, deployment.Options.Revision), default);
         resources.ApplyObservation(Sample());
         var unknown = Sample() with { WorkerAttribution = false, ExternalCpu = null, ExternalGpu = null };
         for (var i = 0; i < 4; i++) { clock.Advance(1); resources.ApplyObservation(unknown with { At = clock.GetUtcNow() }); }
@@ -738,22 +741,44 @@ internal static class ResourceChecks
         resources.ApplyObservation(Sample() with { ExternalCpu = 100 });
         clock.Advance(10);
         resources.ApplyObservation(Sample() with { ExternalCpu = 100 });
-        await Pump(ContributionState.Fault);
-        loaded = false;
+        await Pump(ContributionState.Cooldown);
+        Check(loaded && !resources.ServingAllowed && settings.Value.Role == LocalRole.Contributor &&
+            resources.Status.Reason?.Contains("could not verify", StringComparison.Ordinal) == true,
+            "a failed automatic unload is visible during cooldown and leaves the saved role alone");
+        using (var restarted = new ResourceProtection(directory, settings, (_, _) => Sample(), clock: clock))
+        {
+            await restarted.InitializeAsync(requireStartupInspection: true);
+            await using var reopened = new ProviderCatalog(directory, restarted);
+            await reopened.InitializeAsync();
+            await restarted.InspectStartupAsync(reopened, default);
+            Check(restarted.ServingAllowed && reopened.View.Models.Single() is { Yolo: true, Instance: not null },
+                "restart drops the live cooldown and rediscovers the manually resident YOLO model");
+        }
+        resources.ApplyObservation(Sample());
+        clock.Advance(settings.Value.CooldownSeconds - 1);
+        resources.ApplyObservation(Sample());
+        Check(!resources.ServingAllowed, "provider release failure still honors the quiet interval");
         clock.Advance(1);
         resources.ApplyObservation(Sample());
         await resources.AdvanceWithdrawalAsync(providers, default);
-        Check(resources.Status.State == ContributionState.Fault, "hard native release failure stays latched even after quiet evidence");
+        var resident = providers.View.Models.Single();
+        var endpoint = providers.View.Endpoints.Single();
+        Check(resources.ServingAllowed && loaded && resident is { Yolo: true, Instance: not null } &&
+            resources.IsAvailable(resident, endpoint, Chat.Operation), "quiet recovery restores serving on the resident YOLO model");
+        using (var reservation = resources.TryAdmit(resident, endpoint, Chat, ResourceWork.Execute).Require())
+            reservation.Complete();
         offline = true;
-        resources.RetryRelease();
+        await settings.UpdateAsync(value => value with { Role = LocalRole.Leech });
         await Pump(ContributionState.Fault);
-        Check(!resources.ServingAllowed, "missing fresh native evidence cannot release an apparently empty provider");
+        Check(!resources.ServingAllowed, "explicit leech keeps local serving off when native release fails");
         offline = false;
         clock.Advance(1);
         resources.ApplyObservation(Sample());
         await resources.AdvanceWithdrawalAsync(providers, default);
-        Check(resources.Status.State == ContributionState.Fault, "native release errors require explicit retry");
-                Check(WindowsObservation.StableWorkers([(1, 10L)], [(1, 10L)]) &&
+        Check(resources.Status.State == ContributionState.Fault, "explicit leech release failures remain visible for retry");
+        await settings.UpdateAsync(value => value with { Role = LocalRole.Contributor });
+        Check(resources.ServingAllowed, "an explicit return to contributor clears the previous leech release fault");
+        Check(WindowsObservation.StableWorkers([(1, 10L)], [(1, 10L)]) &&
             !WindowsObservation.StableWorkers([(1, 10L)], [(1, 11L)]) &&
             !WindowsObservation.StableWorkers([(1, 10L)], [(1, 10L), (2, 20L)]) &&
             !WindowsObservation.StableWorkers([(1, 10L)], []), "new, exited and reused workers cannot prove external CPU usage");

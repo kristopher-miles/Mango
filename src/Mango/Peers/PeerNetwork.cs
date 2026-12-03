@@ -454,7 +454,11 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
         var view = providers.View;
         var protection = providers.Resources;
         var preferences = settings.Value;
-        var role = serving.Draining || protection is { ServingAllowed: false } ? LocalRole.Leech : preferences.Role;
+        var resource = protection?.Status;
+        var draining = serving.Draining;
+        var accepting = !draining && protection is not { ServingAllowed: false };
+        var reason = draining ? "Serving paused for Mango maintenance." : resource?.Reason ??
+            (!accepting && preferences.Role == LocalRole.Contributor ? "Checking local provider activity at startup." : null);
         var (before, after) = await ChangeAsync(current =>
         {
             if (current.Self is not { } self || DeviceChanged(current))
@@ -477,9 +481,8 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
                 .Where(item => view.Endpoints.All(endpoint => endpoint.Id != item.Key))
                 .Select(item => new ObservedProvider(item.Key, null, null, null, null, null, item.Value)))
                 .OrderBy(endpoint => endpoint.Id).ToArray();
-            var catalog = new NodeCatalog(self.Id, Next(current, self.Id), self.Name, role, observations,
-                protection?.Status.State, schedulingEpoch, endpoints,
-                SafeDetail(protection?.Status.Reason, 300) ?? (role != preferences.Role ? "Waiting for local resource qualification." : null),
+            var catalog = new NodeCatalog(self.Id, Next(current, self.Id), self.Name, preferences.Role, observations,
+                resource?.State, accepting ? schedulingEpoch : null, endpoints, SafeDetail(reason, 300),
                 preferences.Role, preferences.BenchmarkPolicy, clock.GetUtcNow(), Release.Version,
                 Logs.Available(LogConfigurationFor(current).Epoch) ? Logs.AppliedEpoch?.Generation : null);
             var changed = existing is null || !JsonSerializer.SerializeToUtf8Bytes(catalog with

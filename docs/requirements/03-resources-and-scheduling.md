@@ -6,13 +6,13 @@ The hosting program decides whether it can serve a valid request. Mango coordina
 
 **RESOURCE-01 — C.** Nodes support contributor and leech roles. Switching to leech withdraws local inference availability, aborts active inference, and unloads models or shuts down the inference servers under Mango's control. Requests can still enter the network through that node.
 
-**RESOURCE-02 — C.** Sustained external CPU or GPU activity makes the whole node a leech, including YOLO deployments. Local serving yields to the user's workload and ingress remains available. Activity monitoring, thresholds, and cooldown are local-only settings.
+**RESOURCE-02 — C.** Sustained external CPU or GPU activity temporarily pauses local serving, including YOLO deployments. The local UI and peer catalog show why serving is paused and continue to report the owner's contribution role. Ingress remains available. Activity monitoring, thresholds, and cooldown are local-only settings.
 
 **RESOURCE-03 — I.** Attribute provider inference and benchmarks to Mango using provider process and worker evidence. Only sustained attributable external CPU or GPU activity can start the activity cooldown. Surface missing attribution as a diagnostic.
 
 **RESOURCE-04 — C, Q15 as amended.** Sample at intervals of at least two seconds. Keep the default ten-second sustained-use trigger and five-minute quiet cooldown. Renew quiet time on renewed external activity. Log activity withdrawals separately when enabled. RAM, VRAM, and Windows commit observations are advisory outside the additional-load fit check.
 
-**RESOURCE-05 — I.** Manual leech mode persists until the owner changes it. Cooldown expiry cannot undo manual withdrawal, maintenance, disabled contribution, or an unresolved managed lifecycle operation. Legacy memory-pressure holds cannot block serving.
+**RESOURCE-05 — I.** The owner's contribution role persists until the owner changes it. Activity cooldowns, release faults, and provider settlement fences are process-local. Startup inspects current native provider state before serving. Cooldown expiry restores eligible serving. An unresolved native lifecycle operation continues to block conflicting work while Mango has current evidence of it.
 
 **RESOURCE-06 — I.** On a leech transition, withdraw local admission, report queued and active outcomes to ingresses, cancel managed inference, and verify the authorized release. Report unresolved provider work or release failure. Continue routing from the ingress.
 
@@ -23,7 +23,7 @@ The hosting program decides whether it can serve a valid request. Mango coordina
 | Manual leech | No admissions; cancel and release managed inference | Explicit local owner action |
 | Contributor idle or busy | Forward eligible work within queue and provider slot rules | User activity, manual withdrawal, or maintenance |
 | Withdrawing | Refuse admissions; cancel work and release resources | Release verified or fault identified |
-| Automatic cooldown | Local serving is dormant, with routing and GUI available | Configured quiet period and any pending release settled |
+| Automatic cooldown | Local serving is dormant, with routing and GUI available | Configured quiet period, including after a release-verification error |
 | Unresolved provider lifecycle | Hold work that would conflict with the unresolved operation and report its cause | Provider settlement or verified recovery |
 
 ## Model residency and memory fit

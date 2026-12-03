@@ -896,8 +896,7 @@ internal sealed partial class ResourceProtection
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
-            lock (sync)
-                SetStatus(new(ContributionState.Fault, "Mango could not save benchmark evidence.", null));
+            System.Diagnostics.Trace.TraceWarning("Mango could not save benchmark evidence.");
         }
         Changed?.Invoke();
     }
@@ -911,12 +910,7 @@ internal sealed partial class ResourceProtection
                 item.Measurements is not { Length: <= 8 } ||
                 item.Measurements.Any(pass => pass is null || pass.ObservedIncrement is not null && !ValidCost(pass.ObservedIncrement) ||
                     pass.SettledIncrement is not null && !ValidCost(pass.SettledIncrement) || pass.LoadIdentity is not null && !Hash(pass.LoadIdentity))) ||
-            data.Unsafe is not { Length: <= 1024 } || data.Unsafe.Any(item => !Hash(item)) ||
-            data.Hold is { } hold && (hold.State is not (ContributionState.Fault or ContributionState.Cooldown or ContributionState.Withdrawing) ||
-                !Enum.IsDefined(hold.Cause) || string.IsNullOrWhiteSpace(hold.Reason) || hold.Reason.Length > 512 ||
-                hold.Pending is { } pending && (pending.Length > ProviderLimits.MaxModels ||
-                    pending.Any(item => item is null || item.Endpoint == Guid.Empty || !Hash(item.Deployment) ||
-                        item.OwnedProcesses is not { Length: <= 256 } || item.OwnedProcesses.Any(pid => pid <= 0)))))
+            data.Unsafe is not { Length: <= 1024 } || data.Unsafe.Any(item => !Hash(item)))
             return "The local resource profiles are invalid.";
         return null;
     }

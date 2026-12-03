@@ -12,7 +12,7 @@ For a group of YOLO models, send additional loads through the provider's native 
 
 If Mango lacks unload authority or cannot verify release, reroute or wait. Subsequent YOLO models load individually as requests arrive. When the provider accepts an additional YOLO load alongside another YOLO model, that other model stays loaded and may keep generating.
 
-Sustained external CPU or GPU activity makes the whole node a leech, including YOLO. The quiet cooldown and authorized managed release apply. The node remains available as an ingress. Native benchmark measurements can still be collected when scheduled.
+Sustained external CPU or GPU activity pauses local serving, including YOLO. Mango reports the pause and any managed-release error. Serving resumes after the quiet interval, and the owner-selected contribution role stays in effect. The node remains available as an ingress. Native benchmark measurements can still be collected when scheduled.
 
 YOLO preserves key scopes, transport bounds, queue priority, deadlines, provider slots, contribution and cooldown, and attempt settlement. If you disable YOLO, a new additional load uses checked co-residency where configured. A sole-model load or valid inference on a loaded model still goes to the provider for the capacity decision.
 
