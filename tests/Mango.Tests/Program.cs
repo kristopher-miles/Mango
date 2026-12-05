@@ -91,6 +91,8 @@ try
     await TestHostAsync(directory);
     await ProviderChecks.RunAsync();
     await StrataChecks.RunAsync(directory);
+    await StrataChecks.CheckMediaRestartAsync(directory);
+    await VideoChecks.RunAsync(directory);
     await GenericProviderChecks.RunAsync(directory);
     await PeerChecks.RunAsync(directory);
     await ResourceChecks.RunAsync(directory);

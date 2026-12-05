@@ -111,7 +111,7 @@ internal sealed partial class PeerNetwork
     }
 
     private static bool AllowsMedia(InferenceAccess access, InferenceShape shape) =>
-        (!shape.Inputs.Contains("image") || access.Allows(InferenceScope.ImageInput)) &&
+        (!(shape.Inputs.Contains("image") || shape.Inputs.Contains("video")) || access.Allows(InferenceScope.ImageInput)) &&
         (shape.Operation == InferenceOperation.Transcription || !shape.Inputs.Contains("audio") || access.Allows(InferenceScope.AudioInput));
 
     private async Task ReceiveAttemptAsync(InferenceOperation operation, HttpContext context)

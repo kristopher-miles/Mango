@@ -36,7 +36,8 @@ internal sealed class LmStudioAdapter(HttpClient http, ProviderEndpoint endpoint
             if (Generic)
             {
                 var reportedInputs = row.Get("input_modalities").Strings();
-                if (reportedInputs.Length != 0 && reportedInputs.All(value => value is "text" or "image" or "audio"))
+                if (reportedInputs.Length == 0) reportedInputs = row.Get("architecture").Get("input_modalities").Strings();
+                if (reportedInputs.Length != 0 && reportedInputs.All(value => value is "text" or "image" or "audio" or "video"))
                     input = reportedInputs;
                 else if (capabilities.Strings().Contains("vision")) input = ["image", "text"];
             }

@@ -283,12 +283,6 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
             {
                 if (!Shape.Fits(deployment.Model.Inputs, deployment.Model.ClientTools, deployment.Model.StructuredOutput))
                     throw new ProviderFailure(422, "This deployment does not support the requested inputs or features.");
-                if (Shape.Inputs.Contains("video"))
-                {
-                    if (adapter is not StrataAdapter)
-                        throw new ProviderFailure(422, "Video requires the managed Strata ordered-frame bridge.");
-                    await VideoFrames.ExpandAsync(payload, cancellation);
-                }
                 if (!deployment.Yolo)
                 {
                     adapter.Prepare(operation, payload);
@@ -606,13 +600,18 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
                 var kind = part is JsonObject item ? String(item["type"]) : null;
                 if (kind is "video_url")
                 {
-                    VideoFrames.Validate(part!.AsObject());
+                    var url = part!["video_url"];
+                    var value = String(url is JsonObject videoUrl ? videoUrl["url"] : url);
+                    if (value is null || !(value.StartsWith("data:video/", StringComparison.OrdinalIgnoreCase) &&
+                        value.IndexOf(";base64,", StringComparison.OrdinalIgnoreCase) is > 0 ||
+                        Uri.TryCreate(value, UriKind.Absolute, out var remote) && remote.Scheme is "http" or "https"))
+                        throw new ProviderFailure(422, "Use video_url with inline base64 video or an HTTP(S) video URL supported by the destination.");
                     inputs.Add("video");
-                    media += VideoFrames.MaxFrames;
+                    media++;
                 }
                 else if (kind is "input_video" or "video" || part is JsonObject video &&
                     (video.ContainsKey("video_url") || video.ContainsKey("input_video")))
-                    throw new ProviderFailure(422, "Use video_url with an inline base64 MP4 for the ordered-frame bridge.");
+                    throw new ProviderFailure(422, "Use video_url with a video source supported by the destination.");
                 else if (kind is "image_url" or "input_image")
                 {
                     var url = part!["image_url"];

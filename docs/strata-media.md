@@ -1,48 +1,47 @@
-# Hosted Strata images and frame-sampled video
+# Video passthrough
 
-Managed Strata learns image support from the loaded runtime's `/props` field
-`modalities.vision=true`. Unknown and text-only runtimes are advertised as text-only.
-A first image/video request can load an otherwise eligible managed Strata profile
-with unknown capabilities for authenticated discovery. Its loaded metadata must
-confirm vision before inference is submitted; text-only results reject media.
-Capability evidence persists across process restarts and is scoped to the prepared
-configuration digest, not the model name. Configuration changes trigger discovery
-again. Confirmed negative results disable further speculative media loads.
-Existing image parts retain their bytes, order and provider options.
+Mango forwards OpenAI chat `video_url` content to a destination that genuinely
+advertises the `video` input modality. It preserves the URL or inline base64 video,
+content order, original audio-containing bytes, `mm_processor_kwargs`, and provider
+options. Mango does not fetch remote URLs, decode video, sample frames, add timestamps,
+trim content, or set video duration, frame, image-token or decoded-byte budgets.
+The destination owns media ingestion, supported formats and context handling.
 
-For hosted video on Windows, install standard `ffmpeg.exe` and `ffprobe.exe` in
-`%LOCALAPPDATA%\Mango\media\` (GamingDesktop:
-`C:\Users\Kris\AppData\Local\Mango\media\`). Alternatively set `MANGO_FFMPEG`
-to an absolute ffmpeg executable path with ffprobe alongside, then restart Mango.
-The executables can also reside beside Mango. PATH is not searched. Refresh the
-Strata provider after installing the decoder. Video is advertised only when both
-executables exist and runtime vision support was positively observed.
+The existing general 64 MiB request-body transport safeguard remains in this
+release, including video requests. Larger uploads receive HTTP 413; an ordinary
+remote video URL can be used when the provider supports fetching it. No proprietary
+header is required. Removing this general safeguard safely needs a streaming chat
+representation; spooling alone does not bound the existing JSON-tree parser's
+allocation for a large string. This is a remaining transport limitation, not a
+media duration or model context limit.
 
-POST `/v1/chat/completions` with a content part
-`{"type":"video_url","video_url":{"url":"data:video/mp4;base64,..."}}`.
-Use the usual image-input credential scope. Remote URLs are rejected.
-Only managed Strata deployments advertising video can serve this request.
-Other providers reject it with HTTP 422 rather than silently discarding it.
+Both inline `data:video/mp4;base64,...` and ordinary HTTP(S) video URLs can be sent in
+`{"type":"video_url","video_url":{"url":"..."}}` chat parts. The destination must
+support the supplied source. Unsupported input modalities receive an explicit error
+before provider inference, rather than silently losing the video. Video uses Mango's
+existing image-input credential scope. Authentication, cancellation, queue deadlines
+and normal peer routing continue to apply.
 
-This is frame-sampled visual understanding, not native video. Mango probes the
-duration and rejects unknown durations and clips longer than 16 seconds (HTTP
-422); split longer clips explicitly. It samples at 1 fps, at most 16 JPEG frames,
-with approximate center-of-second timestamps, scaled within 768 by 768 pixels.
-Audio is omitted; fast events between samples can be missed. Clips too short to
-yield a sample are rejected. Limits: about 36 MiB encoded MP4 bytes, 48 MiB data
-URL, 16 MiB decoded JPEG bytes per request, one concurrent decoder, 10 seconds
-for probing and 60 seconds for decoding per clip. Existing 64 MiB request limits
-also apply. Temporary files are removed after decoding. Frames replace the video
-part in place, preserving surrounding text and image order. Routing accounts for
-16 media items per clip conservatively. Strata validates the expanded request's
-context; Mango does not override the configured served context.
+The Generic connector reads `video` from `input_modalities` or
+`architecture.input_modalities` in its authenticated `/api/v1/models` inventory.
+Other adapters retain the modalities reported by their provider metadata.
+Managed Strata requires its authenticated `/props.modalities.video=true` to advertise
+video. `modalities.vision=true` independently enables images. A model name, vision
+support, an installed decoder or a large context window never implies video support.
+No `video_context_fit` extension is required.
 
-Alibaba documents Text, Image and Video for Qwen4-35B-A3B:
-https://help.aliyun.com/en/model-studio/qwen4-35b-a3b . The local Strata 0.1.74.4
-frontend has image parsing but no native video parser; Mango supplies this bridge.
+For the currently installed GamingDesktop Strata runtime, `/props` reports vision
+only and `/v1/models` advertises text+image. This deployment supports images and text;
+video is unavailable until the actual provider implements and advertises it.
 
-Release uses the normal signed GitHub Windows ZIP/update manifest channel.
-Install the signed canary and verify both image orders and both video temporal
-orders at GamingDesktop's hosted endpoint before fleet rollout. Verify product
-version or `Mango-Release`, not a possibly stale installation folder name.
-Do not change the provider, aliases, CPU vision, MTP or 250000 context settings.
+Mango 0.0.32's `vision-evidence.json` booleans migrate as vision evidence only.
+Video remains unknown, allowing cold capability discovery. Refreshed authenticated
+runtime metadata supersedes cached positives or negatives independently for each
+modality. New evidence lives in `media-evidence.json`, keyed by the prepared
+configuration digest; configuration changes trigger discovery again. A loaded
+vision-only runtime removes the former frame-bridge video advertisement.
+
+Release through the ordinary signed GitHub fleet update channel. Qualify the signed
+canary against a genuinely video-advertising fixture or host, and separately verify
+that the existing Strata deployment still accepts images and rejects video. No custom
+Strata implementation or provider configuration changes are part of this correction.

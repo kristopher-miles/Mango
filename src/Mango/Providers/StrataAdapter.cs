@@ -31,10 +31,10 @@ internal sealed class StrataAdapter(HttpClient http, ProviderEndpoint endpoint, 
     private long lastUse;
     private Prepared[] models = [];
     private readonly HashSet<string> noClientTools = new(StringComparer.Ordinal);
-    private readonly HashSet<string> visionConfigurations = new(StringComparer.Ordinal);
-    private Dictionary<string, bool> visionEvidence = new(StringComparer.Ordinal);
-    private bool visionEvidenceRead;
-    private string VisionEvidencePath => Path.Combine(directory, "vision-evidence.json");
+    internal sealed record MediaEvidence(bool? Vision = null, bool? Video = null);
+    private Dictionary<string, MediaEvidence> mediaEvidence = new(StringComparer.Ordinal);
+    private bool mediaEvidenceRead;
+    private string MediaEvidencePath => Path.Combine(directory, "media-evidence.json");
     private sealed record Prepared(string Id, string NativeId, string Path, string Digest, string Configuration,
         int? Context, string? Backend, bool Present);
 
@@ -91,11 +91,8 @@ internal sealed class StrataAdapter(HttpClient http, ProviderEndpoint endpoint, 
                 row.Text("component_status") == "present"));
         }
         models = found.DistinctBy(model => model.Id).ToArray();
-        await ReadVisionEvidenceAsync(cancellation);
-        foreach (var model in models)
-            if (visionEvidence.GetValueOrDefault(model.Configuration)) visionConfigurations.Add(model.Configuration);
+        await ReadMediaEvidenceAsync(cancellation);
         noClientTools.IntersectWith(models.Select(model => model.Configuration));
-        visionConfigurations.IntersectWith(models.Select(model => model.Configuration));
 
         ProviderInstance? running = null;
         if (pending && instance is not null && models.FirstOrDefault(model => model.Id == activeModel) is { } active)
@@ -104,20 +101,17 @@ internal sealed class StrataAdapter(HttpClient http, ProviderEndpoint endpoint, 
             if (running is not null)
             {
                 var properties = await JsonAsync("/props", cancellation, optional: true);
-                await RecordVisionAsync(active.Configuration, properties, cancellation);
+                await RecordCapabilitiesAsync(active.Configuration, properties, cancellation);
             }
         }
         return new(version, models.Select(model =>
             Model(model.NativeId, model.NativeId, model.Backend,
-                HasImages(model.Configuration)
-                    ? VideoFrames.Decoder is not null ? ["text", "image", "video"] : ["text", "image"]
-                    : ["text"], ["text"], [InferenceOperation.Chat],
+                Inputs(model.Configuration), ["text"], [InferenceOperation.Chat],
                 model.Id == activeModel && running is not null ? [running] : [], null,
                 tools: !noClientTools.Contains(model.Configuration), managementId: model.Id,
                 installed: model.Present, supportsLoad: model.Present, supportsUnload: model.Present, format: "GGUF")
             with { Id = ProviderIdentity.Model(Endpoint.Id, model.Id), PreparedContext = model.Context,
-                DiscoveryInputs = !visionEvidence.ContainsKey(model.Configuration)
-                    ? VideoFrames.Decoder is not null ? ["image", "video"] : ["image"] : null,
+                DiscoveryInputs = DiscoveryInputs(model.Configuration),
                 PreparedConfiguration = model.Configuration }).ToArray(),
             CanLoad: true, CanUnload: true, CanStop: pending, MaxLoadedModels: 1);
     }
@@ -181,7 +175,7 @@ internal sealed class StrataAdapter(HttpClient http, ProviderEndpoint endpoint, 
             try
             {
                 var properties = await JsonAsync("/props", cancellation, optional: true);
-                await RecordVisionAsync(selected.Configuration, properties, cancellation);
+                await RecordCapabilitiesAsync(selected.Configuration, properties, cancellation);
                 if (AllowsClientTools(properties))
                     noClientTools.Remove(selected.Configuration);
                 else
@@ -282,38 +276,53 @@ internal sealed class StrataAdapter(HttpClient http, ProviderEndpoint endpoint, 
 
     // Only serving-path evidence enables images; a model name alone is insufficient.
     internal static bool AllowsImages(JsonElement properties) => properties.Get("modalities").IsTrue("vision");
-    internal bool HasImages(string configuration) => visionConfigurations.Contains(configuration);
-
-    internal async Task ReadVisionEvidenceAsync(CancellationToken cancellation)
+    internal bool HasImages(string configuration) => mediaEvidence.GetValueOrDefault(configuration)?.Vision == true;
+    internal bool HasVideo(string configuration) => mediaEvidence.GetValueOrDefault(configuration)?.Video == true;
+    internal string[] Inputs(string configuration) => new[] { "text", HasImages(configuration) ? "image" : null,
+        HasVideo(configuration) ? "video" : null }.OfType<string>().ToArray();
+    internal string[] DiscoveryInputs(string configuration)
     {
-        if (visionEvidenceRead) return;
-        visionEvidenceRead = true;
-        try
-        {
-            if (new FileInfo(VisionEvidencePath) is { Exists: true, Length: <= 65536 })
-                visionEvidence = JsonSerializer.Deserialize<Dictionary<string, bool>>(
-                    await File.ReadAllTextAsync(VisionEvidencePath, cancellation)) ?? new(StringComparer.Ordinal);
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
-        foreach (var evidence in visionEvidence.Where(item => item.Value)) visionConfigurations.Add(evidence.Key);
+        var evidence = mediaEvidence.GetValueOrDefault(configuration);
+        return new[] { evidence?.Vision is null ? "image" : null, evidence?.Video is null ? "video" : null }
+            .OfType<string>().ToArray();
     }
 
-    internal async Task RecordVisionAsync(string configuration, JsonElement properties, CancellationToken cancellation)
+    internal async Task ReadMediaEvidenceAsync(CancellationToken cancellation)
     {
-        var vision = properties.Get("modalities").Get("vision");
-        if (vision.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) return;
-        var enabled = AllowsImages(properties);
-        if (enabled) visionConfigurations.Add(configuration); else visionConfigurations.Remove(configuration);
-        if (visionEvidence.TryGetValue(configuration, out var previous) && previous == enabled) return;
-        visionEvidence[configuration] = enabled;
-        // Bound evidence to installed configurations; runtime metadata always supersedes cold hints.
+        if (mediaEvidenceRead) return;
+        mediaEvidenceRead = true;
+        try
+        {
+            if (new FileInfo(MediaEvidencePath) is { Exists: true, Length: <= 65536 })
+                mediaEvidence = JsonSerializer.Deserialize<Dictionary<string, MediaEvidence>>(
+                    await File.ReadAllTextAsync(MediaEvidencePath, cancellation)) ?? new(StringComparer.Ordinal);
+            else
+            {
+                // 0.0.32 observed vision only; neither legacy boolean establishes native video support.
+                var legacy = Path.Combine(directory, "vision-evidence.json");
+                if (new FileInfo(legacy) is { Exists: true, Length: <= 65536 })
+                    mediaEvidence = (JsonSerializer.Deserialize<Dictionary<string, bool>>(
+                        await File.ReadAllTextAsync(legacy, cancellation)) ?? [])
+                        .ToDictionary(item => item.Key, item => new MediaEvidence(Vision: item.Value), StringComparer.Ordinal);
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+    }
+
+    internal async Task RecordCapabilitiesAsync(string configuration, JsonElement properties, CancellationToken cancellation)
+    {
+        var modalities = properties.Get("modalities");
+        if (modalities.ValueKind != JsonValueKind.Object) return;
+        var evidence = new MediaEvidence(modalities.IsTrue("vision"), modalities.IsTrue("video"));
+        if (mediaEvidence.GetValueOrDefault(configuration) == evidence) return;
+        mediaEvidence[configuration] = evidence;
         if (models.Length != 0)
-            visionEvidence = visionEvidence.Where(item => models.Any(model => model.Configuration == item.Key))
+            mediaEvidence = mediaEvidence.Where(item => models.Any(model => model.Configuration == item.Key))
                 .ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal);
         Directory.CreateDirectory(directory);
-        var temporary = VisionEvidencePath + ".tmp";
-        await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(visionEvidence), cancellation);
-        File.Move(temporary, VisionEvidencePath, overwrite: true);
+        var temporary = MediaEvidencePath + ".tmp";
+        await File.WriteAllTextAsync(temporary, JsonSerializer.Serialize(mediaEvidence), cancellation);
+        File.Move(temporary, MediaEvidencePath, overwrite: true);
     }
 
     internal static bool AllowsClientTools(JsonElement properties)

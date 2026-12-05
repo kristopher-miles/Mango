@@ -22,15 +22,36 @@ internal static class StrataChecks
         var first = new StrataAdapter(http, endpoint, directory, () => { });
         using var positive = JsonDocument.Parse("""{"modalities":{"vision":true}}""");
         using var negative = JsonDocument.Parse("""{"modalities":{"vision":false}}""");
-        await first.RecordVisionAsync("prepared-digest", positive.RootElement, default);
+        await first.RecordCapabilitiesAsync("prepared-digest", positive.RootElement, default);
         var restarted = new StrataAdapter(http, endpoint, directory, () => { });
-        await restarted.ReadVisionEvidenceAsync(default);
+        await restarted.ReadMediaEvidenceAsync(default);
         Check(restarted.HasImages("prepared-digest") && !restarted.HasImages("changed-digest"),
             "Authenticated capability evidence survives restart only for the identical prepared configuration.");
-        await restarted.RecordVisionAsync("prepared-digest", negative.RootElement, default);
+        await restarted.RecordCapabilitiesAsync("prepared-digest", negative.RootElement, default);
         var corrected = new StrataAdapter(http, endpoint, directory, () => { });
-        await corrected.ReadVisionEvidenceAsync(default);
+        await corrected.ReadMediaEvidenceAsync(default);
         Check(!corrected.HasImages("prepared-digest"), "Runtime text-only evidence corrects persisted vision discovery.");
+        Check(!restarted.HasVideo("prepared-digest"), "Vision alone never enables video, even with an installed decoder.");
+        using var nativeVideo = JsonDocument.Parse("""{"modalities":{"vision":false,"video":true}}""");
+        await corrected.RecordCapabilitiesAsync("prepared-digest", nativeVideo.RootElement, default);
+        var nativeRestart = new StrataAdapter(http, endpoint, directory, () => { });
+        await nativeRestart.ReadMediaEvidenceAsync(default);
+        Check(nativeRestart.HasVideo("prepared-digest") && !nativeRestart.HasImages("prepared-digest"), "Video and vision are learned and persisted independently.");
+        await nativeRestart.RecordCapabilitiesAsync("prepared-digest", positive.RootElement, default);
+        Check(!nativeRestart.HasVideo("prepared-digest") && nativeRestart.HasImages("prepared-digest"), "An authenticated vision-only runtime corrects prior video evidence.");
+        foreach (var legacyValue in new[] { true, false })
+        {
+            var legacyEndpoint = endpoint with { Id = Guid.NewGuid() };
+            var legacyDirectory = Path.Combine(directory, "strata", legacyEndpoint.Id.ToString("N"));
+            Directory.CreateDirectory(legacyDirectory);
+            await File.WriteAllTextAsync(Path.Combine(legacyDirectory, "vision-evidence.json"),
+                JsonSerializer.Serialize(new Dictionary<string, bool> { ["legacy"] = legacyValue }));
+            var migrated = new StrataAdapter(http, legacyEndpoint, directory, () => { });
+            await migrated.ReadMediaEvidenceAsync(default);
+            Check(migrated.HasImages("legacy") == legacyValue && !migrated.HasVideo("legacy") &&
+                migrated.DiscoveryInputs("legacy").Contains("video"), "Both 0.0.32 vision booleans migrate without inventing or blocking native video.");
+            Check(migrated.DiscoveryInputs("new-config").Length == 2, "Configuration changes rediscover both modalities.");
+        }
         await using var catalog = new ProviderCatalog(directory);
         var status = new EndpointStatus(endpoint.Id, ProviderProfile.Strata, ProviderMode.Managed, endpoint.Address,
             null, null, null, true, null, null, null, true, true, false, null);
