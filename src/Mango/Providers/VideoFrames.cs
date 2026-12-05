@@ -28,7 +28,7 @@ internal static class VideoFrames
     {
         var start = new ProcessStartInfo(Probe(decoder)) { UseShellExecute = false, CreateNoWindow = true,
             RedirectStandardOutput = true, RedirectStandardError = true };
-        foreach (var arg in new[] { "-v", "error", "-protocol_whitelist", "file,pipe", "-show_entries", "format=duration",
+        foreach (var arg in new[] { "-v", "error", "-protocol_whitelist", "file,pipe", "-f", "mov", "-enable_drefs", "0", "-use_absolute_path", "0", "-show_entries", "format=duration",
             "-of", "default=noprint_wrappers=1:nokey=1", input }) start.ArgumentList.Add(arg);
         using var process = Process.Start(start)!;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
@@ -81,8 +81,8 @@ internal static class VideoFrames
                     await CheckDurationAsync(decoder, input, cancellation);
                     var start = new ProcessStartInfo(decoder) { UseShellExecute = false, CreateNoWindow = true,
                         RedirectStandardError = true, RedirectStandardOutput = true };
-                    foreach (var arg in new[] { "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-i", input,
-                        "-t", "16", "-vf", "fps=1,scale=768:768:force_original_aspect_ratio=decrease",
+                    foreach (var arg in new[] { "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe", "-f", "mov", "-enable_drefs", "0", "-use_absolute_path", "0", "-i", input,
+                        "-map", "0:V:0", "-an", "-sn", "-dn", "-t", "16", "-vf", "fps=1,scale=768:768:force_original_aspect_ratio=decrease",
                         "-frames:v", "16", "-q:v", "3", Path.Combine(clipFolder, "%03d.jpg") }) start.ArgumentList.Add(arg);
                     using var process = Process.Start(start) ?? throw new ProviderFailure(422, "Video decoder could not start.");
                     using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);

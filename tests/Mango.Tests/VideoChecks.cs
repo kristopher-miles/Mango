@@ -61,6 +61,19 @@ internal static class VideoChecks
         try { await VideoFrames.ExpandAsync(longBody, default); }
         catch (ProviderFailure error) when (error.Status == 422 && error.Message.Contains("16 seconds")) { rejected = true; }
         if (!rejected) throw new Exception("Long clip tail would be silently omitted");
+        var disguised = Path.Combine(directory, "disguised.avi");
+        var encodeWrong = new ProcessStartInfo(decoder) { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var arg in new[] { "-v", "error", "-f", "lavfi", "-i", "color=c=blue:s=64x64:d=1:r=1", "-c:v", "mpeg4", "-f", "avi", disguised })
+            encodeWrong.ArgumentList.Add(arg);
+        using (var process = Process.Start(encodeWrong)!) { await process.WaitForExitAsync(); if (process.ExitCode != 0) throw new Exception("Non-MP4 fixture failed"); }
+        var wrongBody = new JsonObject { ["messages"] = new JsonArray(new JsonObject { ["content"] = new JsonArray(
+            new JsonObject { ["type"] = "video_url", ["video_url"] = new JsonObject { ["url"] =
+                "data:video/mp4;base64," + Convert.ToBase64String(await File.ReadAllBytesAsync(disguised)) } }) }) };
+        rejected = false;
+        try { await VideoFrames.ExpandAsync(wrongBody, default); }
+        catch (ProviderFailure error) when (error.Status is >= 400 and < 500) { rejected = true; }
+        if (!rejected) throw new Exception("Non-MP4 disguised as MP4 was accepted");
+        Console.WriteLine("AVI labeled as MP4 rejected with a 4xx by the forced MOV/MP4 demuxer.");
         Console.WriteLine("Real H.264 MP4 ingress -> Strata HTTP fixture: both 4-second temporal orders retained, four distinct ordered frames; no native video forwarded.");
         Console.WriteLine("17-second MP4 explicitly rejected with HTTP 422 duration error.");
     }
