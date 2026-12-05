@@ -11,6 +11,7 @@ internal interface IServingBackend
     event Action? AdmissionChanged;
     ResourceProtection? Resources { get; }
     ServingPlacement? Placement(InferenceShape shape, string id);
+    bool UnsupportedInputs(InferenceShape shape, string id) => false;
     bool Conflicts(ServingPlacement a, ServingPlacement b);
     bool WouldDisplace(ServingPlacement placement) => false;
     bool NeedsPreparation(ServingPlacement placement) => placement.Model.Instance is null;
@@ -345,6 +346,8 @@ internal sealed class ServingQueue : IAsyncDisposable
                 Finish(entry, Maintenance());
             else if (Expired(entry))
                 Finish(entry, Expiration(entry));
+            else if (providers.UnsupportedInputs(work.Payload.Shape, work.Ticket.Deployment))
+                Finish(entry, new(AttemptState.Rejected, 422, "The loaded deployment does not support the requested input modalities."));
             else if (!forcedBenchmark && (entry.Placement = providers.Placement(work.Payload.Shape, work.Ticket.Deployment)) is null)
                 Finish(entry, Rejected("The local deployment no longer has eligible resources."));
         }
@@ -416,7 +419,9 @@ internal sealed class ServingQueue : IAsyncDisposable
                     !(start.OperationInProgress && entry.LoadMilliseconds is not null) &&
                     (start.MemoryWait || !providers.NeedsPreparation(placement) || providers.WouldDisplace(placement)))
                 {
-                    Finish(entry, Rejected(start.Reason ?? "The local deployment is unavailable.") with { Deferred = start.Status == AdmissionStatus.Wait });
+                    Finish(entry, providers.UnsupportedInputs(work.Payload.Shape, work.Ticket.Deployment)
+                        ? new(AttemptState.Rejected, 422, "The loaded deployment does not support the requested input modalities.")
+                        : Rejected(start.Reason ?? "The local deployment is unavailable.") with { Deferred = start.Status == AdmissionStatus.Wait });
                     continue;
                 }
                 reason = start.Reason ?? "Waiting for local capacity.";

@@ -845,6 +845,10 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         finally { input.Release(); }
     }
 
+    public bool UnsupportedInputs(InferenceShape shape, string id) =>
+        View.Models.FirstOrDefault(model => model.Id == id) is { Online: true, Instance: not null } model &&
+        shape.Inputs.Any(input => !model.Model.Inputs.Contains(input));
+
     public ServingPlacement? Placement(InferenceShape shape, string id)
     {
         var snapshot = View;

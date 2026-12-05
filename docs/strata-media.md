@@ -18,7 +18,7 @@ media duration or model context limit.
 Both inline `data:video/mp4;base64,...` and ordinary HTTP(S) video URLs can be sent in
 `{"type":"video_url","video_url":{"url":"..."}}` chat parts. The destination must
 support the supplied source. Unsupported input modalities receive an explicit error
-before provider inference, rather than silently losing the video. Video uses Mango's
+before provider inference, rather than silently losing the video. After cold capability discovery, authoritative loaded input mismatches return HTTP 422 on the first request as well as retries; transient resource failures retain their separate status. Video uses Mango's
 existing image-input credential scope. Authentication, cancellation, queue deadlines
 and normal peer routing continue to apply.
 

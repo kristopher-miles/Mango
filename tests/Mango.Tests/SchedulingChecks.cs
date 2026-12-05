@@ -16,6 +16,7 @@ internal static class SchedulingChecks
 
     public static async Task RunAsync()
     {
+        await ColdUnsupportedMediaAsync();
         await IndependentAndFifoAsync();
         await PriorityAsync();
         await MemoryWaitAsync();
@@ -41,6 +42,27 @@ internal static class SchedulingChecks
         var result = await pending.WaitAsync(Timeout);
         Check(result.Status == 504 && backend.Releases("retired past deadline") == 1 && !work.Payload.Submitted,
             "retired instance retry preserves the original admission deadline and never submits expired work");
+    }
+
+    private static async Task ColdUnsupportedMediaAsync()
+    {
+        foreach (var unsupported in new[] { true, false })
+        {
+            var backend = new Backend { ColdLoad = true, DiscoverUnsupportedVideo = unsupported, LoseResourcesAfterLoad = !unsupported };
+            await using var queue = new ServingQueue(backend);
+            var first = await Work("first cold video", "small", video: true);
+            var reply = await queue.SubmitAsync(first, default).WaitAsync(Timeout);
+            Check(reply.State == AttemptState.Rejected && reply.Status == (unsupported ? 422 : 503),
+                "post-load unsupported video is 422; actual resource loss remains 503");
+            Check(backend.PrepareCalls == 1 && !backend.DidStart("first cold video"), "discovery completes once without submitting unsupported inference");
+            if (unsupported)
+            {
+                var retry = await Work("second video", "small", video: true);
+                Check((await queue.SubmitAsync(retry, default).WaitAsync(Timeout)).Status == 422 && backend.PrepareCalls == 1,
+                    "first cold and repeated unsupported video agree without resource edits or reloads");
+            }
+        }
+        Console.WriteLine("First cold unsupported video and retry return 422; transient post-load resource loss remains 503.");
     }
 
     private static async Task MaintenanceDrainAsync()
@@ -251,13 +273,14 @@ internal static class SchedulingChecks
 
     private static async Task<ServingQueue.Work> Work(string name, string alias, KeyPriority priority = KeyPriority.Normal,
         Func<AlternateProbe, CancellationToken, Task<Guid?>>? alternate = null, Action<ServingQueue.Work, Guid>? advise = null,
-        Func<string>? digest = null, DateTimeOffset? arrived = null, DateTimeOffset? expires = null, bool tryOtherHost = false)
+        Func<string>? digest = null, DateTimeOffset? arrived = null, DateTimeOffset? expires = null, bool tryOtherHost = false, bool video = false)
     {
         var context = new DefaultHttpContext { TraceIdentifier = name };
         context.Request.ContentType = "application/json";
         context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new
         {
-            model = alias, messages = new[] { new { role = "user", content = "hello" } }, max_tokens = 8
+            model = alias, messages = new[] { new { role = "user", content = video
+                ? (object)new[] { new { type = "video_url", video_url = new { url = "data:video/mp4;base64,AAAA" } } } : "hello" } }, max_tokens = 8
         })));
         var payload = await InferenceRequest.ReadAsync(InferenceOperation.Chat, context.Request, default);
         var now = DateTimeOffset.UtcNow;
@@ -287,14 +310,19 @@ internal static class SchedulingChecks
         public bool RetryBeforeSubmission { get; init; }
         public bool MemoryWait { get; init; }
         public bool ColdLoad { get; init; }
+        public bool DiscoverUnsupportedVideo { get; init; }
+        public bool LoseResourcesAfterLoad { get; init; }
+        public int PrepareCalls { get; private set; }
+        public bool UnsupportedInputs(InferenceShape shape, string id) => prepared && DiscoverUnsupportedVideo && shape.Inputs.Contains("video");
         private volatile bool visible, prepared;
         private int firstAdmissionAfterLoad;
         public bool NeedsPreparation(ServingPlacement placement) => ColdLoad && !visible;
         public event Action? Changed { add { } remove { } }
         public event Action? AdmissionChanged;
 
-        public ServingPlacement Placement(InferenceShape shape, string id)
+        public ServingPlacement? Placement(InferenceShape shape, string id)
         {
+            if (prepared && (DiscoverUnsupportedVideo || LoseResourcesAfterLoad)) return null;
             var group = id == "independent" ? separate : shared;
             var model = new ProviderModel(id, id, id, id, null, ["text"], ["text"], [InferenceOperation.Chat],
                 [new(id, 2048, 1, id)], null, false, false, null, []);
@@ -319,7 +347,7 @@ internal static class SchedulingChecks
             }
             if (MemoryWait)
                 return new(AdmissionStatus.Wait, "Fixture memory hold.", MemoryWait: true);
-            var group = Placement(request.Shape, id).Endpoint.Id;
+            var group = Placement(request.Shape, id)!.Endpoint.Id;
             lock (sync)
                 if (!reserved.Add(group))
                     return new(AdmissionStatus.Wait, "Fixture slot busy.");
@@ -349,6 +377,7 @@ internal static class SchedulingChecks
         public async Task PreparePlacementAsync(ServingPlacement placement, Func<string, Task> displaced, CancellationToken cancellation)
         {
             if (!ColdLoad) throw new InvalidOperationException("The fake provider is already loaded.");
+            PrepareCalls++;
             visible = true;
             AdmissionChanged?.Invoke();
             await Task.Delay(100, cancellation);

@@ -64,9 +64,11 @@ internal static class StrataChecks
         foreach (var input in new[] { "image", "video" })
         {
             var shape = new InferenceShape("test", InferenceOperation.Chat, ["text", input], false, false, 10, 10, 16, 1, 1, null, null);
+            Check(!catalog.UnsupportedInputs(shape, "cold"), "Unknown cold capabilities remain discoverable.");
             Check(catalog.Placement(shape, "cold") is not null, "A first cold media request may load an unknown managed profile to discover capabilities.");
             var loadedText = deployment with { Model = coldModel with { Instances = [new("native", 250000, 1, "fixture")] } };
             viewField.SetValue(catalog, new CatalogView([status], [loadedText], null, null));
+            Check(catalog.UnsupportedInputs(shape, "cold"), "Loaded provider metadata authoritatively rejects unsupported inputs.");
             Check(catalog.Placement(shape, "cold") is null, "Loaded text-only metadata blocks media before inference submission.");
             viewField.SetValue(catalog, new CatalogView([status], [deployment], null, null));
         }
