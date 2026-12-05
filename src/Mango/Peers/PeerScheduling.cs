@@ -546,7 +546,8 @@ internal sealed partial class PeerNetwork
             protection is null ? null : workloads, EffectiveAlias: model.Alias, Readiness: protection?.Readiness(model, endpoint,
                 exclusiveBlocker: ProviderCatalog.ExclusiveBlocker(view, endpoint), modeSwitch: modeSwitch),
             Origin: model.Model.Origin, SourceDevice: SafeDetail(model.Model.SourceDevice, 100),
-            ProviderIdentifiers: model.ProviderIdentifiers, Yolo: model.Yolo, Busy: model.Busy || model.Instance?.Busy == true);
+            ProviderIdentifiers: model.ProviderIdentifiers, Yolo: model.Yolo, Busy: model.Busy || model.Instance?.Busy == true,
+            DiscoveryInputs: model.Instance is null ? model.Model.DiscoveryInputs : null);
     }
 
     private PlacementChoice[] Candidates(InferenceShape shape)
@@ -557,7 +558,9 @@ internal sealed partial class PeerNetwork
         if (models.Length == 0)
             return [];
         var canonical = models[0].Model;
-        var choices = models.Where(item => shape.Fits(item.Model.Inputs, item.Model.ClientTools, item.Model.StructuredOutput)).ToArray();
+        var choices = models.Where(item => shape.Fits(!item.Model.Loaded && item.Model.DiscoveryInputs is { } discovery
+            ? item.Model.Inputs.Concat(discovery).ToArray() : item.Model.Inputs,
+            item.Model.ClientTools, item.Model.StructuredOutput)).ToArray();
         var native = catalog.SelectMany(item => item.Model.ProviderIdentifiers ?? []).ToHashSet(StringComparer.Ordinal);
         var uniqueAliases = catalog.Where(item => item.Model.LocallyAvailable == true)
             .SelectMany(item => RoutingNames(item.Model, native).Select(identifier => (item.Node, Alias: identifier)))

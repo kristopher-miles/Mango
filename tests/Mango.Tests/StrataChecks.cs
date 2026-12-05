@@ -15,6 +15,43 @@ internal static class StrataChecks
         Check(StrataAdapter.AllowsImages(vision.RootElement) && !StrataAdapter.AllowsImages(textOnly.RootElement) &&
             !StrataAdapter.AllowsImages(default), "Only positive runtime vision evidence enables images; text and unknown stay text-only.");
     }
+    public static async Task CheckMediaRestartAsync(string directory)
+    {
+        using var http = new HttpClient();
+        var endpoint = new ProviderEndpoint(Guid.NewGuid(), ProviderProfile.Strata, ProviderMode.Managed, "http://127.0.0.1:1", null, null, null);
+        var first = new StrataAdapter(http, endpoint, directory, () => { });
+        using var positive = JsonDocument.Parse("""{"modalities":{"vision":true}}""");
+        using var negative = JsonDocument.Parse("""{"modalities":{"vision":false}}""");
+        await first.RecordVisionAsync("prepared-digest", positive.RootElement, default);
+        var restarted = new StrataAdapter(http, endpoint, directory, () => { });
+        await restarted.ReadVisionEvidenceAsync(default);
+        Check(restarted.HasImages("prepared-digest") && !restarted.HasImages("changed-digest"),
+            "Authenticated capability evidence survives restart only for the identical prepared configuration.");
+        await restarted.RecordVisionAsync("prepared-digest", negative.RootElement, default);
+        var corrected = new StrataAdapter(http, endpoint, directory, () => { });
+        await corrected.ReadVisionEvidenceAsync(default);
+        Check(!corrected.HasImages("prepared-digest"), "Runtime text-only evidence corrects persisted vision discovery.");
+        await using var catalog = new ProviderCatalog(directory);
+        var status = new EndpointStatus(endpoint.Id, ProviderProfile.Strata, ProviderMode.Managed, endpoint.Address,
+            null, null, null, true, null, null, null, true, true, false, null);
+        var coldModel = new ProviderModel("cold", "native", "native", "test", null, ["text"], ["text"],
+            [InferenceOperation.Chat], [], null, false, false, null, [], PreparedContext: 250000)
+            { DiscoveryInputs = ["image", "video"] };
+        var deployment = new Deployment(endpoint.Id, coldModel, new("test", [], null, null, null, null, 0), true, false, null);
+        var viewField = typeof(ProviderCatalog).GetField("view", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        viewField.SetValue(catalog, new CatalogView([status], [deployment], null, null));
+        foreach (var input in new[] { "image", "video" })
+        {
+            var shape = new InferenceShape("test", InferenceOperation.Chat, ["text", input], false, false, 10, 10, 16, 1, 1, null, null);
+            Check(catalog.Placement(shape, "cold") is not null, "A first cold media request may load an unknown managed profile to discover capabilities.");
+            var loadedText = deployment with { Model = coldModel with { Instances = [new("native", 250000, 1, "fixture")] } };
+            viewField.SetValue(catalog, new CatalogView([status], [loadedText], null, null));
+            Check(catalog.Placement(shape, "cold") is null, "Loaded text-only metadata blocks media before inference submission.");
+            viewField.SetValue(catalog, new CatalogView([status], [deployment], null, null));
+        }
+        Console.WriteLine("Strata capability restart, configuration invalidation and text-only correction passed.");
+        Console.WriteLine("First cold image/video placement passes discovery; loaded text-only placement rejects media.");
+    }
     public static async Task RunAsync(string directory)
     {
         var state = Directory.CreateDirectory(Path.Combine(directory, "strata-checks")).FullName;

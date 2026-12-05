@@ -73,7 +73,7 @@ try
     }
     if (args is ["--settlement-checks"]) { await SettlementChecks.RunAsync(directory); return; }
     if (args is ["--strata-checks"]) { await StrataChecks.RunAsync(directory); return; }
-    if (args is ["--strata-media-checks"]) { StrataChecks.CheckMedia(); await ProviderChecks.RunAsync(); return; }
+    if (args is ["--strata-media-checks"]) { StrataChecks.CheckMedia(); await StrataChecks.CheckMediaRestartAsync(directory); await ProviderChecks.RunAsync(); return; }
     if (args is ["--video-checks"]) { await VideoChecks.RunAsync(directory); return; }
     if (args is ["--shared-alias-checks"]) { await PeerChecks.RunSharedAliasAsync(directory); return; }
     if (args is ["--update-checks"]) { await PeerChecks.TestUpdateAsync(directory); Console.WriteLine("Update checks passed."); return; }

@@ -61,9 +61,10 @@ internal static class VideoFrames
         var decoder = Decoder ?? throw new ProviderFailure(422,
             "Video frame decoding is unavailable. Install ffmpeg beside Mango or set MANGO_FFMPEG to its absolute path and refresh Strata.");
         await Decoding.WaitAsync(cancellation);
-        var folder = Directory.CreateTempSubdirectory("mango-video-").FullName;
+        string? folder = null;
         try
         {
+            folder = Directory.CreateTempSubdirectory("mango-video-").FullName;
             var total = 0L;
             foreach (var message in (payload["messages"] as JsonArray ?? []).OfType<JsonObject>())
             {
@@ -116,6 +117,6 @@ internal static class VideoFrames
             }
         }
         catch (Win32Exception) { throw new ProviderFailure(422, "The configured video decoder could not run."); }
-        finally { try { Directory.Delete(folder, recursive: true); } finally { Decoding.Release(); } }
+        finally { try { if (folder is not null) Directory.Delete(folder, recursive: true); } finally { Decoding.Release(); } }
     }
 }

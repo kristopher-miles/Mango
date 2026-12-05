@@ -52,7 +52,8 @@ internal sealed record ObservedDeployment(string Id, string DisplayName, string?
     ObservedWorkload[]? Workloads = null, Guid? Endpoint = null, string? EffectiveAlias = null,
     Dictionary<string, int?>? EffectiveRatings = null, ModelServing? EffectiveServing = null, IntentReport? Intent = null,
     bool Busy = false, int BenchmarksComplete = 0, int BenchmarksPartial = 0, ServingReadiness? Readiness = null,
-    ModelOrigin? Origin = null, string? SourceDevice = null, string[]? ProviderIdentifiers = null, bool Yolo = false);
+    ModelOrigin? Origin = null, string? SourceDevice = null, string[]? ProviderIdentifiers = null, bool Yolo = false,
+    string[]? DiscoveryInputs = null);
 internal sealed record ObservedWorkload(Workload Limit, double? PromptMilliseconds, double? CacheSavingsMilliseconds,
     int Slots = 1, bool Qualified = false, double? GenerationTokensPerSecond = null, bool? ProviderGenerationRate = null);
 internal sealed record NodeCatalog(Guid Node, Revision Revision, string Name, LocalRole Role, ObservedDeployment[] Models,

@@ -1,9 +1,13 @@
 # Hosted Strata images and frame-sampled video
 
 Managed Strata learns image support from the loaded runtime's `/props` field
-`modalities.vision=true`. Unknown and text-only runtimes remain text-only. Load
-and refresh the provider before its first image request after upgrading. Capability
-evidence is scoped to the prepared configuration digest, not the model name.
+`modalities.vision=true`. Unknown and text-only runtimes are advertised as text-only.
+A first image/video request can load an otherwise eligible managed Strata profile
+with unknown capabilities for authenticated discovery. Its loaded metadata must
+confirm vision before inference is submitted; text-only results reject media.
+Capability evidence persists across process restarts and is scoped to the prepared
+configuration digest, not the model name. Configuration changes trigger discovery
+again. Confirmed negative results disable further speculative media loads.
 Existing image parts retain their bytes, order and provider options.
 
 For hosted video on Windows, install standard `ffmpeg.exe` and `ffprobe.exe` in

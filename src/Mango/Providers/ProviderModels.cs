@@ -63,6 +63,7 @@ internal sealed record ProviderModel(string Id, string NativeId, string Manageme
     [JsonIgnore] public Mango.Resources.LoadPeak? NativeLoadPeak { get; init; }
     [JsonIgnore] public int? NativePeakContext { get; init; }
     [JsonIgnore] public string? LocalLoadPath { get; init; }
+    [JsonIgnore] public string[]? DiscoveryInputs { get; init; }
 }
 
 internal sealed record ProviderInventory(string? Version, ProviderModel[] Models, bool CanLoad, bool CanUnload,

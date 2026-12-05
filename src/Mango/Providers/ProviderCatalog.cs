@@ -851,7 +851,9 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         var model = snapshot.Models.FirstOrDefault(item => item.Id == id);
         if (model is null) return null;
         if (model.ServingDisabled || !model.AcceptsIdentifier(shape.Alias) || !model.Model.Installed || !model.Model.Operations.Contains(shape.Operation) ||
-            !shape.Fits(model.Model.Inputs, model.Model.ClientTools, model.Model.StructuredOutput))
+            !shape.Fits(model.Instance is null && model.Model.DiscoveryInputs is { } discovery
+                ? model.Model.Inputs.Concat(discovery).ToArray() : model.Model.Inputs,
+                model.Model.ClientTools, model.Model.StructuredOutput))
             return null;
         var endpoint = snapshot.Endpoints.First(item => item.Id == model.EndpointId);
         if (!model.Eligible && !(endpoint.Mode == ProviderMode.Managed && endpoint.CanLoad && model.Model.SupportsLoad))
