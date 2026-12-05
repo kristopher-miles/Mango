@@ -90,18 +90,21 @@ internal static partial class PeerChecks
             await WaitFor(async () => (await LocalCall("network")).GetProperty("ready").GetBoolean() &&
                 (await LocalCall("providers")).GetProperty("models").GetArrayLength() == 5);
             var catalog = (await LocalCall("providers")).GetProperty("models");
-            foreach (var model in catalog.EnumerateArray())
-                await LocalCall("resources/budget", new
-                {
-                    deployment = model.GetProperty("id").GetString(), operation = "chat", units = 2048, items = 1,
-                    mediaItems = 0, loadRamMiB = 1024, executeRamMiB = 128, parallelSlots = 1,
-                    allowOverlap = false, allowAttached = true
-                }, expected: 204);
+            // These loaded models must serve before device telemetry or local budgets are available.
             var ownModel = catalog[0].GetProperty("providerIdentifiers")[0].GetString()!;
             await WaitFor(async () => (await LocalCall("network")).GetProperty("models").GetArrayLength() == 100);
             var knownKey = PeerCredentials.Key(keyId, keySecret);
             var body = new { model = ownModel, messages = new[] { new { role = "user", content = "release qualification" } }, max_tokens = 16 };
             var inference = origin + "/v1/chat/completions";
+            calls.Clear();
+            var missing = new { model = "missing-release-alias", body.messages, body.max_tokens };
+            var previous = (await LocalCall("network/scheduling")).GetProperty("discoveryRuns").GetInt32();
+            await Request(http, HttpMethod.Post, inference, knownKey, missing, expected: 503);
+            await Request(http, HttpMethod.Post, inference, knownKey, missing, expected: 503);
+            var scans = (await LocalCall("network/scheduling")).GetProperty("discoveryRuns").GetInt32() - previous;
+            Console.WriteLine($"Two missing-model requests. Discovery runs={scans}, observed fixture calls={RouteCounts(calls)}.");
+            Check(scans == 1 && calls.GetValueOrDefault("/peer/info") == 19, "missing models share one discovery cooldown at the envelope");
+
             async Task Send() => await Request(http, HttpMethod.Post, inference, knownKey, body);
             await Send();
             calls.Clear();
@@ -129,14 +132,6 @@ internal static partial class PeerChecks
             Console.WriteLine($"One shared metadata edit peer calls: {RouteCounts(calls)}.");
             Check(calls.GetValueOrDefault("/peer/push") == 19 && calls.Count == 1, "one shared edit pushes one delta to each peer");
 
-            calls.Clear();
-            var missing = new { model = "missing-release-alias", body.messages, body.max_tokens };
-            var previous = (await LocalCall("network/scheduling")).GetProperty("discoveryRuns").GetInt32();
-            await Request(http, HttpMethod.Post, inference, knownKey, missing, expected: 503);
-            await Request(http, HttpMethod.Post, inference, knownKey, missing, expected: 503);
-            var scans = (await LocalCall("network/scheduling")).GetProperty("discoveryRuns").GetInt32() - previous;
-            Console.WriteLine($"Two missing-model requests. Discovery runs={scans}, observed fixture calls={RouteCounts(calls)}.");
-            Check(scans == 1 && calls.GetValueOrDefault("/peer/info") == 19, "missing models share one discovery cooldown at the envelope");
         }
         finally
         {
