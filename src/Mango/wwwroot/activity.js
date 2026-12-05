@@ -57,6 +57,7 @@ function activityRows(snapshot, entries) {
     else if (!state || state === "waiting" || state === "running") state = "failed";
     return {
       id: g.id, live, started, finished, state, model: log?.alias || ingress?.alias || s?.alias || a?.alias || "Unknown model",
+      operation: log?.task || ingress?.operation || a?.task,
       total: log?.elapsedMilliseconds ?? (finished && arrival ? Math.max(0, Date.parse(finished) - Date.parse(arrival)) : null),
       first, providerFirst, estimatedFirst: firstUsage?.estimatedFirstToken, prompt,
       output: usage("outputTokens") ?? log?.outputTokens ?? a?.outputTokens,

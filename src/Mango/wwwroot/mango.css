@@ -109,7 +109,7 @@ main{overflow:auto;padding:26px 28px 36px;scrollbar-gutter:stable;min-width:0}
 .metric strong{font-size:25px;font-weight:600;letter-spacing:-.5px}
 .metric span{font-size:12px;color:var(--muted)}
 #resource-chart{width:100%;height:auto;display:block;margin:16px 0 8px}
-#chart-summary,#chart-limitation{font-size:12px}
+#chart-limitation{font-size:12px}
 .computer-panel .panel-heading,.request-counts{align-items:center}
 .computer-panel .switch{margin:0}
 .contribution-current{display:none;color:var(--green)}
@@ -132,7 +132,9 @@ main{overflow:auto;padding:26px 28px 36px;scrollbar-gutter:stable;min-width:0}
 .attention-list,.work-list{list-style:none;padding:0;margin:0}
 .attention-list li,.work-list>li{border-bottom:1px solid var(--line);padding:12px 0}
 .attention-list li:last-child,.work-list>li:last-child{border:0}
-.work-list p{margin:4px 0}
+.work-list p,.attention-list p{margin:4px 0;overflow-wrap:anywhere}
+.notice-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.notice-heading button{min-height:28px;padding:3px 8px;font-size:12px}
 .work-list p,.attention-list{font-size:13px}
 .work-list strong{font-weight:600}
 .settings-panel{max-width:880px}
@@ -345,7 +347,7 @@ button.metric:hover{background:var(--canvas);filter:none}
 dialog{background:var(--surface)}
 .icon-control,.admin-control{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:32px;min-height:32px;padding:5px;border-radius:6px;text-decoration:none}
 .icon-control:hover,.inventory-row:hover{background:var(--hover)}
-.tools,.inventory-search,.filter-tools,.inspector-views,.execution-fields{display:flex;align-items:center;gap:8px}
+.tools,.inventory-search,.filter-tools,.execution-fields{display:flex;align-items:center;gap:8px}
 .tools{flex:none}
 .lock-toast{position:fixed;z-index:9;right:18px;top:64px;display:flex;align-items:center;gap:12px;padding:10px 14px;border:1px solid var(--warn);border-radius:8px;background:var(--surface);color:var(--ink);box-shadow:0 6px 24px #0004}
 .admin-control.attention{outline:2px solid var(--warn);outline-offset:2px}
@@ -385,7 +387,7 @@ button[aria-pressed=true].quiet,.inventory-row[aria-pressed=true]{color:var(--gr
 .row-marks .glyph{width:14px;height:14px}
 .inventory-row .res-loaded{color:var(--green)}.inventory-row .res-busy{color:var(--warn)}
 .qualification h2,.qualification p,.node-card,.model-card p,.host-identity span{overflow-wrap:anywhere}
-.inspector-views{margin:12px 0;gap:4px}.inspector-views button{min-height:32px;font-size:13px}
+#selected-settings,#selected-limits,#selected-measurements{border-top:1px solid var(--line);padding-top:12px;margin-top:12px}
 .qualification .workload{grid-template-columns:repeat(3,minmax(0,1fr))}
 .qualification fieldset{border-top:1px solid var(--line);padding:8px 0;margin:6px 0 12px}
 .qualification legend{padding-right:8px;margin:0}.qualification .compact{max-width:400px}

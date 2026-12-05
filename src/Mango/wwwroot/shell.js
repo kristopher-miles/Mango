@@ -2,7 +2,7 @@
 
 (() => {
   const pages = {
-    overview: ["Overview", "Your computer, models, and network at a glance."],
+    overview: ["Overview", ""],
     serving: ["Serving", "Configure a provider. Make its models ready."],
     "serving/aliases": ["Alias ratings", "Set clearly scoped ratings across matching deployments."],
     "serving/measurements": ["Measurements", "Observed benchmark results for the selected model."],

@@ -54,7 +54,7 @@ function renderQualification() {
   const item = servingModel ? servingModels().find(item => item.id === servingModel) : null;
   const host = local ? "This computer" : networkView?.nodes.find(node => node.id === servingNode)?.name || servingNode;
   const operationLabel = document.querySelector("#selected-operation");
-  operationLabel.hidden = !local || !models.length || inspectorView === "settings" || route.page !== "serving";
+  operationLabel.hidden = !local || !models.length || route.page !== "serving";
   if (!local || !models.length) {
     budgetWriter?.bindings.splice(0); qualificationKey = null;
     document.querySelector("#qualification-title").textContent = item ? inventoryName(item) : "Model qualification";
@@ -195,10 +195,8 @@ function drawResources() {
     const values = series[key].map(point => point.value).filter(value => value != null);
     return values.length ? `${names[key]} ${Math.min(...values).toFixed(0)}–${Math.max(...values).toFixed(0)}%` : null;
   }).filter(Boolean).join(" · ");
-  const summary = `${resourceHistory.samples.length} observations · Protection samples every ${sampleSeconds}s · Gaps indicate missing observations.`;
-  document.querySelector("#chart-summary").textContent = summary;
-  document.querySelector("#chart-description").textContent = `${Object.keys(series).map(key => `${names[key]} ${percent(series[key].at(-1)?.value)}`).join(". ")}. Observed range: ${extrema}. ${summary}`;
-  document.querySelector("#chart-limitation").textContent = [reading.limitation, reading.devices.some(device => device.integrated) ? "Integrated GPUs use shared RAM; they are not dedicated VRAM." : ""].filter(Boolean).join(" ");
+  document.querySelector("#chart-description").textContent = `${Object.keys(series).map(key => `${names[key]} ${percent(series[key].at(-1)?.value)}`).join(". ")}.${extrema ? ` Observed range: ${extrema}.` : ""}`;
+  document.querySelector("#chart-limitation").textContent = reading.limitation || "";
 }
 async function loadResources() {
   if (resourceLoading || !token) return;
@@ -219,12 +217,6 @@ async function loadResources() {
     drawResources();
     if (catalogView) renderServingModels();
     renderQualification();
-    const attention = document.querySelector("#overview-attention"), items = [];
-    if (!networkView?.localNode) { const li = element("li"); const a = element("a", "Connect this computer to a network"); a.href = "#/network/setup"; li.append(a); items.push(li); }
-    if (view?.settings.role === "contributor" && !catalogView?.endpoints.length) { const li = element("li"); const a = element("a", "Connect a provider in Serving"); a.href = "#/serving"; li.append(a); items.push(li); }
-    if (!["contributor", "manualLeech"].includes(state.state) && state.reason) items.push(element("li", state.reason));
-    const notices = items.length ? items : [element("li", "No current notices.", "muted")];
-    if (attention.innerHTML !== notices.map(item => item.outerHTML).join("")) attention.replaceChildren(...notices);
   } catch (error) { resourceHistory.fail(error.message); drawResources(); throw error; }
   finally { resourceLoading = false; }
 }

@@ -4,7 +4,6 @@ let catalogView, catalogLoading = false;
 let servingNode = null, servingProvider = null, servingModel = null, addingProvider = false;
 const capabilityFilters = new Set();
 const inventoryRows = new Map();
-let inspectorView = "limits";
 let currentProviderWriter, selectionWriter;
 const modelCards = new Map();
 const providerFields = ["profile", "mode", "address", "executable", "modelFile", "strataControl", "strataModels"];
@@ -356,7 +355,7 @@ function renderModelCard(item) {
       if (labels[next]) nextAction.append(action(labels[next], () => {
         if (next === "protection") navigate("protection/activity");
         else if (next === "observations") loadResources().catch(error => resourceFeedback.textContent = error.message);
-        else if (next === "qualification") { inspectorView = "limits"; renderServingModels(); renderQualification(); resourceTarget.focus(); }
+        else if (next === "qualification") resourceTarget.focus();
         else if (next === "contribution") {
           if (document.querySelector("#provider-fields").hidden) document.querySelector("#provider-toggle").click();
           document.querySelector(".serving-quick [data-setting=role]").focus();
@@ -481,20 +480,15 @@ function renderServingModels() {
   const ids = new Set(all.map(item => item.id));
   for (const id of inventoryRows.keys()) if (!ids.has(id)) inventoryRows.delete(id);
   const settings = document.querySelector("#selected-settings");
-  const card = selected && inspectorView === "settings" ? renderModelCard(selected) : null;
+  const card = selected ? renderModelCard(selected) : null;
   if (card && settings.firstElementChild !== card) settings.replaceChildren(card);
   else if (!selected) settings.replaceChildren();
-  settings.hidden = inspectorView !== "settings";
-  document.querySelector("#selected-limits").hidden = inspectorView !== "limits";
-  document.querySelector("#selected-measurements").hidden = inspectorView !== "measurements";
-  document.querySelector("#selected-readiness").textContent = selected ? readinessText(selected) : "";
+  settings.hidden = !card;
+  const measurements = document.querySelector("#selected-measurements");
+  measurements.hidden = !selected;
   const measurement = document.querySelector("#measurement-detail");
-  const container = document.querySelector(route.page === "serving" && inspectorView === "measurements" ? "#selected-measurements" : "#measurements-home");
+  const container = route.page === "serving" ? measurements : document.querySelector("#measurements-home");
   if (measurement.parentElement !== container) container.append(measurement);
-  for (const button of document.querySelectorAll("[data-inspect]")) {
-    button.setAttribute("aria-pressed", String(button.dataset.inspect === inspectorView));
-    button.disabled = !selected;
-  }
 }
 function renderServing() {
   if (!catalogView || (route.node && !networkView)) return;
@@ -563,9 +557,6 @@ document.querySelector("#deployment-list").addEventListener("keydown", event => 
     Math.min(buttons.length - 1, Math.max(0, i + (["ArrowDown", "ArrowRight"].includes(event.key) ? 1 : -1)));
   buttons[next].focus();
 });
-for (const button of document.querySelectorAll("[data-inspect]")) button.addEventListener("click", () => {
-  inspectorView = button.dataset.inspect; renderServingModels(); renderQualification();
-});
 for (const [id, enabled] of [["model-serve-all", true], ["model-serve-none", false]]) {
   document.querySelector(`#${id}`).addEventListener("click", event => perform(event.currentTarget, document.querySelector("#catalog-status"), async () => {
     await api(`providers/${servingProvider}/serving`, { enabled });
@@ -581,7 +572,6 @@ document.addEventListener("mango:route", event => {
     servingModel = event.detail.model;
     document.querySelector("#model-search").value = ""; capabilityFilters.clear();
     document.querySelector("#model-residency").value = "";
-    inspectorView = event.detail.operation ? "limits" : "settings";
     if (event.detail.operation) resourceTarget.value = event.detail.model + "/" + event.detail.operation;
     if (document.querySelector(".serving-grid").classList.contains("expanded")) toggleInventory();
   }
