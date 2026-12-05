@@ -133,14 +133,17 @@ endpoint=$(local_api -X PUT --data "{\"profile\":\"generic\",\"mode\":\"managed\
 printf '%s\n' '{"changes":{"role":"contributor"},"expected":{"role":"leech"}}' |
     "$mango" admin --data-dir "$state/data" settings patch --stdin >/dev/null
 embedding='{"model":"fixture-embeddings","input":"portable Mango smoke check"}'
-response=$(local_api --max-time 15 --data "$embedding" "$origin/v1/embeddings")
-python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["model"] == "fixture-embeddings" and r["data"][0]["embedding"] == [0.125, 0.25, 0.5]' <<< "$response"
+check_embedding() {
+    local_api --max-time 15 --data "$embedding" "$origin/v1/embeddings" |
+        python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["model"] == "fixture-embeddings" and r["data"][0]["embedding"] == [0.125, 0.25, 0.5]'
+}
+check_embedding
 [[ $(local_api "$origin/api/local/providers") == *'"slots":3'* ]]
 
 stop_mango
 start_mango
 [[ $(local_api "$origin/api/local/settings") == *'"role":"contributor"'* ]]
-[[ $(local_api --max-time 15 --data "$embedding" "$origin/v1/embeddings") == *'"embedding":[0.125,0.25,0.5]'* ]]
+check_embedding
 local_api -X PATCH --data '{"changes":{"role":"leech"},"expected":{"role":"contributor"}}' "$origin/api/local/settings" >/dev/null
 [[ $(local_api "$origin/v1/models") == *'"data":[]'* ]]
 stop_mango
