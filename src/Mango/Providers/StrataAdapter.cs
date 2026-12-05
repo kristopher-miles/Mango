@@ -31,6 +31,7 @@ internal sealed class StrataAdapter(HttpClient http, ProviderEndpoint endpoint, 
     private long lastUse;
     private Prepared[] models = [];
     private readonly HashSet<string> noClientTools = new(StringComparer.Ordinal);
+    private readonly HashSet<string> visionConfigurations = new(StringComparer.Ordinal);
     private sealed record Prepared(string Id, string NativeId, string Path, string Digest, string Configuration,
         int? Context, string? Backend, bool Present);
 
@@ -88,12 +89,24 @@ internal sealed class StrataAdapter(HttpClient http, ProviderEndpoint endpoint, 
         }
         models = found.DistinctBy(model => model.Id).ToArray();
         noClientTools.IntersectWith(models.Select(model => model.Configuration));
+        visionConfigurations.IntersectWith(models.Select(model => model.Configuration));
 
         ProviderInstance? running = null;
         if (pending && instance is not null && models.FirstOrDefault(model => model.Id == activeModel) is { } active)
+        {
             running = await ObserveAsync(active.NativeId, instance, cancellation);
+            if (running is not null)
+            {
+                var properties = await JsonAsync("/props", cancellation, optional: true);
+                if (AllowsImages(properties)) visionConfigurations.Add(active.Configuration);
+                else visionConfigurations.Remove(active.Configuration);
+            }
+        }
         return new(version, models.Select(model =>
-            Model(model.NativeId, model.NativeId, model.Backend, ["text"], ["text"], [InferenceOperation.Chat],
+            Model(model.NativeId, model.NativeId, model.Backend,
+                visionConfigurations.Contains(model.Configuration)
+                    ? VideoFrames.Decoder is not null ? ["text", "image", "video"] : ["text", "image"]
+                    : ["text"], ["text"], [InferenceOperation.Chat],
                 model.Id == activeModel && running is not null ? [running] : [], null,
                 tools: !noClientTools.Contains(model.Configuration), managementId: model.Id,
                 installed: model.Present, supportsLoad: model.Present, supportsUnload: model.Present, format: "GGUF")
@@ -161,6 +174,8 @@ internal sealed class StrataAdapter(HttpClient http, ProviderEndpoint endpoint, 
             try
             {
                 var properties = await JsonAsync("/props", cancellation, optional: true);
+                if (AllowsImages(properties)) visionConfigurations.Add(selected.Configuration);
+                else visionConfigurations.Remove(selected.Configuration);
                 if (AllowsClientTools(properties))
                     noClientTools.Remove(selected.Configuration);
                 else
@@ -258,6 +273,9 @@ internal sealed class StrataAdapter(HttpClient http, ProviderEndpoint endpoint, 
     }
 
     private static int? ValidContext(int? context) => context is > 0 and <= ProviderLimits.MaxContext ? context : null;
+
+    // Only serving-path evidence enables images; a model name alone is insufficient.
+    internal static bool AllowsImages(JsonElement properties) => properties.Get("modalities").IsTrue("vision");
 
     internal static bool AllowsClientTools(JsonElement properties)
     {

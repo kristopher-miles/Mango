@@ -143,6 +143,12 @@ internal static class ProviderChecks
             """, vision, adapter));
 
         await CheckEmbeddingsAsync(endpoint, embedding);
+        foreach (var kind in new[] { "input_video", "video" })
+            await Fails(422, async () => await InferenceRequest.ReadAsync(InferenceOperation.Chat,
+                Context(JsonSerializer.Serialize(new { model = "test", messages = new[] { new { role = "user",
+                    content = new[] { new { type = kind, video_url = new { url = "data:video/mp4;base64,AAAA" } } } } } })).Request, default));
+        await Fails(422, () => Run(InferenceOperation.Chat,
+            """{"model":"test","messages":[{"role":"user","content":[{"type":"video_url","video_url":{"url":"data:video/mp4;base64,AAAA"}}]}]}""", chat, adapter));
         await CheckPublicInstanceNamesAsync(endpoint, embedding);
 
         using var upstreamError = new HttpClient(new Handler(_ => Task.FromResult(Response(HttpStatusCode.Unauthorized,
@@ -185,7 +191,7 @@ internal static class ProviderChecks
         var content = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = "Count retained images." });
         for (var index = 0; index < 6; index++)
             content.Add(new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject {
-                ["url"] = image, ["provider_image_option"] = index } });
+                ["url"] = image + Convert.ToBase64String(BitConverter.GetBytes(index)), ["provider_image_option"] = index } });
         var chat = new JsonObject {
             ["model"] = "test", ["messages"] = new JsonArray(new JsonObject {
                 ["role"] = "provider_role", ["content"] = content, ["provider_message_option"] = true }),

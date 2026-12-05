@@ -44,7 +44,7 @@ internal sealed record InferenceShape(string Alias, InferenceOperation Operation
     }
 
     public bool Valid => ProviderIdentity.ValidIdentifier(Alias) && Enum.IsDefined(Operation) &&
-        Inputs is { Length: <= 3 } && Inputs.All(input => input is "text" or "image" or "audio") &&
+        Inputs is { Length: <= 4 } && Inputs.All(input => input is "text" or "image" or "audio" or "video") &&
         PromptUnits is >= 0 and <= 128L * ProviderLimits.MaxRequestBytes && OutputUnits >= 0 &&
         MediaItems is >= 0 and <= ProviderLimits.MaxRequestBytes && Items is >= 1 and <= ProviderLimits.MaxRequestBytes &&
         WorkUnits is >= 1 and <= ProviderLimits.MaxRequestBytes && Encoding is null or "float" or "base64" &&
@@ -241,7 +241,7 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
                     foreach (var part in parts.OfType<JsonObject>())
                         Require(String(part["type"]) switch
                         {
-                            "image_url" or "input_image" => InferenceScope.ImageInput,
+                            "image_url" or "input_image" or "video_url" or "input_video" or "video" => InferenceScope.ImageInput,
                             "input_audio" => InferenceScope.AudioInput,
                             _ => null
                         });
@@ -283,6 +283,12 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
             {
                 if (!Shape.Fits(deployment.Model.Inputs, deployment.Model.ClientTools, deployment.Model.StructuredOutput))
                     throw new ProviderFailure(422, "This deployment does not support the requested inputs or features.");
+                if (Shape.Inputs.Contains("video"))
+                {
+                    if (adapter is not StrataAdapter)
+                        throw new ProviderFailure(422, "Video requires the managed Strata ordered-frame bridge.");
+                    await VideoFrames.ExpandAsync(payload, cancellation);
+                }
                 if (!deployment.Yolo)
                 {
                     adapter.Prepare(operation, payload);
@@ -598,7 +604,16 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
             foreach (var part in parts)
             {
                 var kind = part is JsonObject item ? String(item["type"]) : null;
-                if (kind is "image_url" or "input_image")
+                if (kind is "video_url")
+                {
+                    VideoFrames.Validate(part!.AsObject());
+                    inputs.Add("video");
+                    media += VideoFrames.MaxFrames;
+                }
+                else if (kind is "input_video" or "video" || part is JsonObject video &&
+                    (video.ContainsKey("video_url") || video.ContainsKey("input_video")))
+                    throw new ProviderFailure(422, "Use video_url with an inline base64 MP4 for the ordered-frame bridge.");
+                else if (kind is "image_url" or "input_image")
                 {
                     var url = part!["image_url"];
                     RequireInlineMedia(String(url is JsonObject image ? image["url"] : url), "image");

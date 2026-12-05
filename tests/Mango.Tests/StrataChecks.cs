@@ -8,6 +8,13 @@ using Mango.Resources;
 
 internal static class StrataChecks
 {
+    public static void CheckMedia()
+    {
+        using var vision = JsonDocument.Parse("""{"modalities":{"vision":true}}""");
+        using var textOnly = JsonDocument.Parse("""{"modalities":{"vision":false}}""");
+        Check(StrataAdapter.AllowsImages(vision.RootElement) && !StrataAdapter.AllowsImages(textOnly.RootElement) &&
+            !StrataAdapter.AllowsImages(default), "Only positive runtime vision evidence enables images; text and unknown stay text-only.");
+    }
     public static async Task RunAsync(string directory)
     {
         var state = Directory.CreateDirectory(Path.Combine(directory, "strata-checks")).FullName;
@@ -54,6 +61,7 @@ internal static class StrataChecks
         Check(resources.Status.State == ContributionState.Contributor, "Low commit alone leaves Strata available.");
 
         Check(StrataAdapter.AllowsClientTools(default), "Cold Strata can route client tools before its template is loaded.");
+        CheckMedia();
         using var compatible = JsonDocument.Parse("""{"chat_template_caps":{"supports_tools":true,"supports_tool_calls":true}}""");
         using var noToolHistory = JsonDocument.Parse("""{"chat_template_caps":{"supports_tools":true,"supports_tool_calls":false}}""");
         using var noDeclarations = JsonDocument.Parse("""{"chat_template_caps":{"supports_tools":false}}""");
