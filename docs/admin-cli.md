@@ -72,7 +72,7 @@ Use `--stdin` or `--file PATH` to send JSON to a command. The CLI prints JSON re
 | Provider and model controls | `providers list`, `providers set`, `providers remove ID`, `providers stop ID`, `providers refresh`, `providers serving ID`, `providers select`, `models set`, `models serving ID`, `models yolo ID`, `models ratings`, `models load`, `network model`, `network provider` |
 | Resources and logs | `resources status`, `resources budget`, `resources benchmark`, `resources benchmark-missing`, `resources release`, `logs show [YYYY-MM-DD]`, `logs export YYYY-MM-DD`, `logs settings`, `logs collect`, `logs clear` |
 
-Platform-specific controls remain platform-specific. For example, a Linux leech can change its HTTPS upstream and read the shared model catalog, while local provider and GPU controls apply to a contributing Windows host. OS service lifecycle, reverse proxy setup, and host recovery use the target's ordinary OS administration.
+Windows and Linux contributors use the same provider and model commands. Change the contribution role with `settings patch` from the owning host through the local control socket. See the [Linux contributor setup](linux-install.md#serve-models-headlessly). OS service lifecycle, reverse proxy setup, and host recovery use the target's ordinary OS administration.
 
 Examples of JSON inputs:
 

@@ -227,6 +227,10 @@ internal sealed class RemoteAdmin(PeerNetwork peers, TimeProvider clock) : IDisp
             command.LocalOnly || command.Resolve(input.Argument) is not { } path)
             throw new PeerFailure(400, "Unknown admin command or invalid command argument.");
         var session = await RequireAsync(context.Request, cancellation);
+        if (input.Command == "settings patch" && input.Body is { ValueKind: JsonValueKind.Object } settings &&
+            settings.EnumerateObject().Any(property => string.Equals(property.Name, "changes", StringComparison.OrdinalIgnoreCase) &&
+                property.Value.ValueKind == JsonValueKind.Object && property.Value.TryGetProperty("role", out _)))
+            throw new PeerFailure(403, "Change the contribution role from the owning host.");
         var local = Volatile.Read(ref loopback) ?? throw new PeerFailure(503, "Mango's local management service is unavailable.");
         using var request = new HttpRequestMessage(new HttpMethod(command.Method), new Uri(local.Origin, "/api/local/" + path));
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", local.Token);

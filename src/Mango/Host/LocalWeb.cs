@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Mango.Peers;
 using Mango.Providers;
+using Mango.Resources;
 using Microsoft.AspNetCore.Http.Features;
 
 namespace Mango.Host;
@@ -81,8 +82,9 @@ internal sealed class LocalWeb
         app.UseDefaultFiles();
         app.UseStaticFiles();
 
-        var defaultRamMiB = LocalSettings.DefaultRamReserveMiB(OperatingSystem.IsWindows()
-            ? WindowsMemory.PhysicalBytes() : (ulong)GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
+        var physicalRam = OperatingSystem.IsWindows() ? WindowsMemory.PhysicalBytes()
+            : OperatingSystem.IsLinux() ? LinuxObservation.ReadRam().Total : (ulong)GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
+        var defaultRamMiB = LocalSettings.DefaultRamReserveMiB(physicalRam);
         var local = app.MapGroup("/api/local");
         local.MapGet("/settings", (HttpContext context) =>
         {
@@ -105,6 +107,7 @@ internal sealed class LocalWeb
                 effectiveRamReserveMiB = current.EffectiveRamReserveMiB(defaultRamMiB),
                 effectiveVramReserveMiB = current.EffectiveVramReserveMiB,
                 recoveryWarning = settings.RecoveryWarning,
+                strataHostAvailable = OperatingSystem.IsWindows(),
                 startupAvailable = startup.Available,
                 startsAtLogin = startup.IsEnabled()
             };

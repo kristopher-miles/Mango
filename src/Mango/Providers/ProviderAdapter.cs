@@ -225,17 +225,23 @@ internal static class ProviderJson
 
 internal static class ProviderSecrets
 {
-    public static string Protect(string secret) => Host.WindowsSecrets.Protect(secret);
+    private const string LinuxPrefix = "linux:";
+
+    // Linux provider credentials are kept in the owner-only snapshot and data directory.
+    public static string Protect(string secret) => OperatingSystem.IsLinux() ? LinuxPrefix + secret : Host.WindowsSecrets.Protect(secret);
 
     public static string Open(string protectedToken)
     {
         try
         {
-            return Host.WindowsSecrets.Open(protectedToken);
+            if (!OperatingSystem.IsLinux()) return Host.WindowsSecrets.Open(protectedToken);
+            if (protectedToken.StartsWith(LinuxPrefix, StringComparison.Ordinal) && protectedToken.Length > LinuxPrefix.Length)
+                return protectedToken[LinuxPrefix.Length..];
+            throw new FormatException();
         }
         catch (Exception error) when (error is System.Security.Cryptography.CryptographicException or FormatException)
         {
-            throw new ProviderFailure(502, "The provider credential cannot be unlocked by this Windows user. Enter it again locally.");
+            throw new ProviderFailure(502, "The provider credential cannot be read by this Mango service. Enter it again locally.");
         }
     }
 }

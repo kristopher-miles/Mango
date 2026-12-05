@@ -17,6 +17,7 @@ internal sealed partial class ResourceProtection : IDisposable
     private readonly Func<(ulong Total, ulong Available)> ram;
     private readonly TimeProvider clock;
     private readonly WindowsObservation? windows;
+    private readonly LinuxObservation? linux;
     private readonly SemaphoreSlim wake = new(0, 1);
     private readonly List<ResourceReservation> reservations = [];
     private readonly HashSet<string> unsafePlacements = new(StringComparer.Ordinal);
@@ -51,9 +52,13 @@ internal sealed partial class ResourceProtection : IDisposable
     {
         this.settings = settings;
         this.clock = clock ?? TimeProvider.System;
-        this.ram = ram ?? WindowsMemory.Read;
-        windows = sample is null ? new WindowsObservation() : null;
-        this.sample = sample ?? windows!.Sample;
+        this.ram = ram ?? (OperatingSystem.IsLinux() ? LinuxObservation.ReadRam : WindowsMemory.Read);
+        if (sample is not null)
+            this.sample = sample;
+        else if (OperatingSystem.IsLinux())
+            this.sample = (linux = new()).Sample;
+        else
+            this.sample = (windows = new()).Sample;
         store = new(Path.Combine(directory, "resources.json"), Validate);
     }
 
@@ -248,7 +253,9 @@ internal sealed partial class ResourceProtection : IDisposable
         var current = settings.Value;
         if (cost.RamBytes > free - ConfiguredRamReserve(latest, current) - reservations.Sum(item => Unused(item, latest, null)))
             return false;
-        var devices = windows?.ReadFreshGpuMemory() ?? latest.Devices;
+        var devices = linux is null ? windows?.ReadFreshGpuMemory() ?? latest.Devices : linux.ReadFreshGpuMemory();
+        if (devices is null || linux is not null && !devices.Select(device => device.Id).SequenceEqual(latest.Devices.Select(device => device.Id)))
+            return false;
         foreach (var device in devices.Where(device => !device.Integrated))
         {
             if (!cost.DeviceBytes.TryGetValue(device.Id, out var peak) ||
@@ -608,6 +615,7 @@ internal sealed partial class ResourceProtection : IDisposable
             foreach (var item in reservations.ToArray())
                 Remove(item);
         windows?.Dispose();
+        linux?.Dispose();
         wake.Dispose();
     }
 }

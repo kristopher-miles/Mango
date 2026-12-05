@@ -17,6 +17,8 @@ This decision supersedes Q13's completion prerequisite and context-estimate veto
 
 On December 3, 2026, the owner clarified that only an explicit owner action changes the contribution role. Mango reports automatic pauses and includes their reasons. Provider release verification can block a conflicting model operation. A failed cleanup during an activity pause does not extend the quiet cooldown. Each Mango startup discards previous process holds and uses fresh native observations.
 
+On December 5, 2026, the owner added headless Linux contribution for Debian-based amd64 hosts. New installations and command-line enrollments start as Leech. The local owner can enable contribution through the same provider and inference protocols used on Windows. Models and slots come from provider inventory. Qualify the first deployment with Librarian on Mentat NAS using its dedicated embedding GPU, supervised provider service, existing Mango network, and managed updates.
+
 ## Main changes in the original questionnaire
 
 - Windows first; other peer operating systems later, with API clients unrestricted by operating system.

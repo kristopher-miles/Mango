@@ -111,12 +111,11 @@ internal static class Program
 
     private static void Run(LaunchOptions options, string directory, InstanceControl instance, string diagnostic)
     {
-        var windows = OperatingSystem.IsWindows();
         var settings = new SnapshotFile<LocalSettings>(Path.Combine(directory, "local-settings.json"), LocalSettings.Validate);
         settings.LoadAsync(new LocalSettings()).GetAwaiter().GetResult();
         var nodePort = settings.Value.NodePort;
         var loopbackPort = nodePort ?? options.Port ?? (options.DataDirectory is null ? LocalWeb.DefaultPort : 0);
-        using var resources = windows ? new ResourceProtection(directory, settings) : null;
+        using var resources = LocalSettings.ContributionSupported ? new ResourceProtection(directory, settings) : null;
         var providers = new ProviderCatalog(directory, resources);
         var peers = new PeerNetwork(directory, nodePort ?? options.PeerPort ?? PeerLimits.DefaultPort, providers, settings);
         using var updates = new ManagedUpdates(directory, options.RestartArguments(), settings, peers, options.UpdateReady is not null);

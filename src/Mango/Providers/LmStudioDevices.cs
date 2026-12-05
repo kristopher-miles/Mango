@@ -8,7 +8,7 @@ namespace Mango.Providers;
 internal sealed record LmStudioDevices(JsonElement Link, JsonElement Downloaded, JsonElement Loaded)
 {
     private static readonly string Cli = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-        ".lmstudio", "bin", "lms.exe");
+        ".lmstudio", "bin", OperatingSystem.IsWindows() ? "lms.exe" : "lms");
 
     public string? Device(JsonElement row)
     {

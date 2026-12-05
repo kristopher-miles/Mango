@@ -64,7 +64,7 @@
               <label class="checkbox" id="provider-clear-token" hidden><input name="clearToken" type="checkbox"> Clear saved token</label>
             </div>
             <div class="inputs" id="provider-process" hidden>
-              <label>Authorized llama-server.exe path<input name="executable" type="text" maxlength="1024"></label>
+              <label>Authorized llama-server path<input name="executable" type="text" maxlength="1024"></label>
               <label>Local GGUF file path<input name="modelFile" type="text" maxlength="1024"></label>
             </div>
             <div class="inputs" id="provider-strata" hidden>
@@ -73,7 +73,7 @@
               <label>Strata model configuration folder<input name="strataModels" type="text" maxlength="1024" placeholder="Use Strata’s configured locations"></label>
               <button type="button" class="secondary" data-strata-folder="strataModels">Browse for configurations</button>
             </div>
-            <p id="provider-help" class="muted">Enter an address for a generic endpoint. Other profiles have local defaults. Mango saves provider tokens for the current Windows user.</p>
+            <p id="provider-help" class="muted">Enter an address for a generic endpoint. Other profiles have local defaults.</p>
           </fieldset>
           <div class="actions"></div>
         </form><div id="provider-extra-actions" class="actions"></div><div id="model-serving-actions" class="actions" role="group" aria-label="Serving controls for the selected provider" hidden><button type="button" id="model-serve-all" class="quiet">Serve all models</button><button type="button" id="model-serve-none" class="quiet">Serve no models</button></div>

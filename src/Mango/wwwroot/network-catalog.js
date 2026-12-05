@@ -58,7 +58,7 @@ function showProviderAddress(fields) {
 function showProviderFields() {
   const local = localOwner(servingNode), fields = providerForm.elements;
   const strata = fields.profile.value === "strata";
-  fields.profile.querySelector('option[value="strata"]').hidden = !local;
+  fields.profile.querySelector('option[value="strata"]').hidden = !local || view?.strataHostAvailable === false;
   for (const key of ["mode", "token", "clearToken"]) fields[key].closest("label").hidden = !local || strata;
   fields.clearToken.closest("label").hidden = !local || strata || addingProvider || !selectedProvider()?.credentialReference;
   fields.enabled.closest("label").hidden = local;
@@ -68,7 +68,7 @@ function showProviderFields() {
     ? "Mango manages a private Strata runtime and reserves this computer while it loads or serves. Loading may briefly slow Windows. Choose a prepared model below."
     : !addingProvider && selectedProvider()?.pendingRegistration
       ? "Review the requested address and choose this computer's permissions before connecting. Credentials stay on this computer."
-      : "Enter an address for a generic endpoint. Other profiles have local defaults. Mango saves provider tokens for the current Windows user.";
+      : "Enter an address for a generic endpoint. Other profiles have local defaults. Mango saves provider tokens on this computer.";
   showProviderAddress(fields);
 }
 const enabledLabel = element("label", null, "checkbox"), enabledInput = element("input");

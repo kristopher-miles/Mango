@@ -148,6 +148,12 @@ internal static partial class PeerChecks
         await Request(http, HttpMethod.Post, remote + "login", body: new AdminLogin(null, code), expected: 401);
         var settings = await Request(http, HttpMethod.Post, remote + "run", body: new AdminInvocation("settings show", null, null), nodeAdmin: helper);
         Check(settings.GetProperty("settings").GetProperty("role").GetString() == "leech", "code login has the same node access as password login");
+        await Request(http, HttpMethod.Post, remote + "run", body: new AdminInvocation("settings patch", null,
+            JsonSerializer.SerializeToElement(new { Changes = new { role = "contributor" }, expected = new { role = "leech" } })),
+            nodeAdmin: helper, expected: 403);
+        await Request(http, HttpMethod.Post, remote + "run", body: new AdminInvocation("settings patch", null,
+            JsonSerializer.SerializeToElement(new { changes = new { sampleSeconds = 3 }, expected = new { sampleSeconds = 2 } })),
+            nodeAdmin: helper, expected: 200);
         await Request(http, HttpMethod.Post, remote + "run", body: new AdminInvocation("keys revoke", "../logs", null), nodeAdmin: helper,
             expected: 400);
         var proxyPort = Port(IPAddress.Loopback);

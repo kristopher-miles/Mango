@@ -11,7 +11,7 @@ internal enum BenchmarkPolicy { Never, Now, WhenConvenient }
 
 internal sealed record LocalSettings
 {
-    internal static bool ContributionSupported => OperatingSystem.IsWindows();
+    internal static bool ContributionSupported => OperatingSystem.IsWindows() || OperatingSystem.IsLinux();
 
     public const int MinimumSampleSeconds = 2;
     public const int MaximumSampleSeconds = 3600;
