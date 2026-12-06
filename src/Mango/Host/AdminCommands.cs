@@ -51,7 +51,7 @@ internal sealed record AdminCommand(string Method, string Path, bool LocalOnly =
         ["logs show"] = new("GET", "logs?day={day}"),
         ["logs export"] = new("GET", "logs/export?day={day}"),
         ["logs settings"] = new("PUT", "logs/settings"),
-        ["logs collect"] = new("POST", "logs/collect"),
+        ["logs collect"] = new("POST", "logs/collect", UseLocalSession: true),
         ["logs clear"] = new("POST", "logs/clear")
     };
 

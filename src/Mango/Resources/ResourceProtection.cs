@@ -210,8 +210,7 @@ internal sealed partial class ResourceProtection : IDisposable
                 if (profiling && other.NativeBenchmark && !other.Running && other.Endpoint != endpoint.Id && !endpoint.ExclusiveHost)
                     continue;
                 if (!other.Running || other.Stop.IsCancellationRequested || profiling || other.Work != ResourceWork.Execute ||
-                    other.Yolo != model.Yolo || endpoint.ExclusiveHost ||
-                    work == ResourceWork.Execute && other.Endpoint == model.EndpointId && other.Deployment != model.Id && !model.Yolo)
+                    other.Yolo != model.Yolo || endpoint.ExclusiveHost)
                     return new(AdmissionStatus.Wait, "Waiting for active or settling provider work.", null);
             }
             if (work == ResourceWork.Execute && pending.Count(item => item.Deployment == model.Id) >= (model.Instance?.Slots ?? 1))
@@ -249,7 +248,7 @@ internal sealed partial class ResourceProtection : IDisposable
         if (CurrentObservation is not { TotalRam: > 0, Hardware: not null } latest) return false;
         var free = latest.FreeRam;
         try { free = checked((long)ram().Available); }
-        catch (Win32Exception) { WarnTelemetry(); }
+        catch (Win32Exception) { WarnTelemetry("Mango could not refresh available RAM."); }
         var current = settings.Value;
         if (cost.RamBytes > free - ConfiguredRamReserve(latest, current) - reservations.Sum(item => Unused(item, latest, null)))
             return false;
@@ -425,12 +424,13 @@ internal sealed partial class ResourceProtection : IDisposable
         return Task.CompletedTask;
     }
 
-    private void WarnTelemetry()
+    private void WarnTelemetry(string? limitation)
     {
         if (telemetryWarning) return;
         telemetryWarning = true;
-        System.Diagnostics.Trace.TraceWarning("Mango resource telemetry is incomplete; continuing with native provider evidence.");
-        lastEvent = new(clock.GetUtcNow(), "Resource telemetry is incomplete; continuing with native provider evidence.",
+        var reason = $"{limitation ?? "Mango resource telemetry is incomplete."} Serving continues with available provider evidence.";
+        System.Diagnostics.Trace.TraceWarning(reason);
+        lastEvent = new(clock.GetUtcNow(), reason,
             false, false, null, null, null);
         Changed?.Invoke();
     }
@@ -446,7 +446,7 @@ internal sealed partial class ResourceProtection : IDisposable
                 highSince = null;
             observed = latest;
             if (latest.Hardware is not null && latest.TotalRam > 0) hardwareObservation = latest;
-            if (!ReliableReleaseObservation(latest)) WarnTelemetry();
+            if (!ReliableReleaseObservation(latest)) WarnTelemetry(latest.Limitation);
             else telemetryWarning = false;
             sampleNumber++;
             nextObservation.TrySetResult();

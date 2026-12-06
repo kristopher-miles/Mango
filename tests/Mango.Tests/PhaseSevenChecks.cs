@@ -200,7 +200,8 @@ internal static partial class PeerChecks
                 partial.GetProperty("collection").GetProperty("sources").EnumerateArray().Any(item =>
                     item.GetProperty("node").GetGuid() == node && item.GetProperty("coverage").GetString() == "unavailable"),
                 "repeated offline collection exposes useful partial totals without duplicate originals");
-            owner = await Host.StartAsync(ownerPath, status, ownerPort);
+            using var collectionTransport = new CollectionTransport();
+            owner = await Host.StartAsync(ownerPath, status, ownerPort, peerHandler: collectionTransport);
             var late = await CollectLogDay(http, first);
             var latest = await Local(http, first, $"logs?day={LogDate():yyyy-MM-dd}&limit=1");
             var latestRows = latest.GetProperty("entries").EnumerateArray()
@@ -215,6 +216,12 @@ internal static partial class PeerChecks
             var mirrored = await CollectLogDay(http, owner);
             Check(mirrored.GetProperty("requests").GetInt32() == originalRequests + 1,
                 "a higher-join node retrieves the elected collector's aggregate without copying standalone history");
+            collectionTransport.RefuseCollection = true;
+            var fallback = await CollectLogDay(http, owner);
+            Check(collectionTransport.Refusals > 0 && fallback.GetProperty("collection").GetProperty("collector").GetGuid() == node &&
+                fallback.GetProperty("collection").GetProperty("sources").EnumerateArray().All(source =>
+                    source.GetProperty("coverage").GetString() == "received"),
+                "manual collection reads peer logs directly if the elected collector declines the aggregate");
 
             await owner.DisposeAsync();
             var clear = await Local(http, first, "logs/clear", new { confirm = true }, admin, HttpMethod.Post);
@@ -236,6 +243,20 @@ internal static partial class PeerChecks
             await Request(http, HttpMethod.Get, first.TailAddress + "/v1/models", key, expected: 401);
         }
         finally { await owner.DisposeAsync(); }
+    }
+
+    private sealed class CollectionTransport() : DelegatingHandler(new SocketsHttpHandler { UseProxy = false })
+    {
+        public bool RefuseCollection { get; set; }
+        public int Refusals;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation)
+        {
+            if (!RefuseCollection || request.RequestUri?.AbsolutePath != "/peer/logs/collect")
+                return base.SendAsync(request, cancellation);
+            Interlocked.Increment(ref Refusals);
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+        }
     }
 
     private static LogSettingsUpdate LogSettings(RequestLogMode mode, bool operational = true) => new(mode, operational, LogZone, 7, 30, 1024);

@@ -112,17 +112,18 @@ internal sealed partial class PeerNetwork
             LogOperation("resource-protection", change.Reason);
     }
 
-    private void LogLifecycleFailure(string deployment, bool load, int status) => LogOperation(
-        load ? "provider-load" : "provider-unload", "The provider lifecycle operation failed.", deployment, status);
+    private void LogLifecycleFailure(string deployment, bool load, int status, string reason) => LogOperation(
+        load ? "provider-load" : "provider-unload", reason, deployment, status);
 
-    private Action<BenchmarkResult?>? BeginBenchmarkLog(string deployment, Workload workload, string pass)
+    private Action<BenchmarkResult?, int?, string?>? BeginBenchmarkLog(string deployment, Workload workload, string pass)
     {
         var config = Logs.Configuration;
         if (config.Policy.Mode == RequestLogMode.Off || !Logs.Available(config.Epoch))
             return null;
         var at = clock.GetUtcNow();
-        return result => Logs.Queue(config, new(Guid.NewGuid(), LogKind.Benchmark, at, config.Node, config.Name,
-            Deployment: deployment, Task: workload.Operation, Outcome: result is null ? "failed" : "completed", Reason: pass,
+        return (result, status, reason) => Logs.Queue(config, new(Guid.NewGuid(), LogKind.Benchmark, at, config.Node, config.Name,
+            Deployment: deployment, Task: workload.Operation, Outcome: result is not null ? "completed" : status is null ? "cancelled" : "failed",
+            Reason: reason is null ? pass : $"{pass}: {reason}", Status: status,
             PromptTokens: result?.PromptTokens, OutputTokens: result?.OutputTokens, FirstTokenMilliseconds: result?.FirstToken?.TotalMilliseconds,
             ElapsedMilliseconds: result?.Elapsed.TotalMilliseconds, TokensPerSecond: result?.TokensPerSecond, Items: workload.Items,
             CompletedAt: clock.GetUtcNow()));

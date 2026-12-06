@@ -171,13 +171,18 @@ internal sealed partial class PeerNetwork
                     if (!manual)
                         return previous;
                     var request = new LogTransfer(config.Epoch, day, config.Policy.TimeZone, lower.Id, 0);
-                    var remote = await SendAsync<LogCollection>(snapshot, lower, "logs/collect", request, token,
-                        timeout: TimeSpan.FromMinutes(2));
+                    using var forwarding = CallDeadline(token, TimeSpan.FromSeconds(30));
+                    PeerReply<LogCollection>? remote = null;
+                    try
+                    {
+                        remote = await SendAsync<LogCollection>(snapshot, lower, "logs/collect", request, forwarding.Token,
+                            timeout: TimeSpan.FromSeconds(30));
+                    }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested && forwarding.IsCancellationRequested) { }
                     if (remote?.Body is { } collection && collection.Epoch == config.Epoch && collection.Day == day &&
-                        collection.TimeZone == config.Policy.TimeZone && collection.Sources is { Length: <= PeerLimits.Nodes })
+                        collection.TimeZone == config.Policy.TimeZone && collection.Sources is { Length: > 0 and <= PeerLimits.Nodes })
                         return await CopyCollectionAsync(config, window, snapshot, lower, previous, collection, token);
-                    Volatile.Write(ref logJobError, "The elected collector is reachable. Its current aggregate could not be retrieved.");
-                    return previous;
+                    break;
                 }
 
             var sources = all.Select(node => (node.Id, node.Name, Peer: node.Id == config.Node ? null : node)).ToList();

@@ -691,14 +691,15 @@ internal static partial class PeerChecks
         public string Session { get; } = session;
 
         public static async Task<Host> StartAsync(string directory, TailnetStatus tailnet, int port, MangoRelease? release = null,
-            TimeProvider? time = null)
+            TimeProvider? time = null, HttpMessageHandler? peerHandler = null)
         {
             Directory.CreateDirectory(directory);
             var settings = new SnapshotFile<LocalSettings>(Path.Combine(directory, "local-settings.json"), LocalSettings.Validate);
             await settings.LoadAsync(new LocalSettings());
             var providers = new ProviderCatalog(directory);
             await providers.InitializeAsync();
-            var peers = new PeerNetwork(directory, port, providers, settings, _ => Task.FromResult(tailnet), time, release);
+            var peers = new PeerNetwork(directory, port, providers, settings, _ => Task.FromResult(tailnet), time, release,
+                peerHandler: peerHandler);
             await peers.InitializeAsync();
             var ingress = new PublicIngress(directory, peers);
             await ingress.InitializeAsync();

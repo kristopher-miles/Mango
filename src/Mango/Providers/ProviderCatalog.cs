@@ -129,8 +129,8 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         }
     }
     public ProviderExecution? LastExecution => Volatile.Read(ref lastExecution);
-    internal event Action<string, bool, int>? LifecycleFailed;
-    internal Func<string, Workload, string, Action<BenchmarkResult?>?>? BeginBenchmarkLog { get; set; }
+    internal event Action<string, bool, int, string>? LifecycleFailed;
+    internal Func<string, Workload, string, Action<BenchmarkResult?, int?, string?>?>? BeginBenchmarkLog { get; set; }
     public ProviderLifecycle? LastLifecycle => Volatile.Read(ref lastLifecycle);
     public void ClearPrivateExecution() => Volatile.Write(ref lastExecution, null);
 
@@ -544,7 +544,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         catch (ProviderFailure error) when (error.Status is >= 500 or 409)
         {
             if (invoked)
-                LifecycleFailed?.Invoke(id, load, error.Status);
+                LifecycleFailed?.Invoke(id, load, error.Status, error.Message);
             if (load && error.Code == "load_rejected")
             {
                 reservation?.ReleaseUnstarted();
@@ -570,21 +570,24 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                 SignalRefresh(target.EndpointId);
             if (!cancellation.IsCancellationRequested && reservation?.Cancellation.IsCancellationRequested == true)
             {
+                const string reason = "Mango withdrew local resources during model loading.";
                 if (invoked)
-                    LifecycleFailed?.Invoke(id, load, 503);
-                throw new ProviderFailure(503, "Mango withdrew local resources during model loading.");
+                    LifecycleFailed?.Invoke(id, load, 503, reason);
+                throw new ProviderFailure(503, reason);
             }
             throw;
         }
         catch (ProviderFailure error) when (invoked)
         {
-            LifecycleFailed?.Invoke(id, load, error.Status);
+            LifecycleFailed?.Invoke(id, load, error.Status, error.Message);
             throw;
         }
         catch (Exception error) when (invoked && error is IOException or UnauthorizedAccessException or
             System.ComponentModel.Win32Exception or System.Security.Cryptography.CryptographicException)
         {
-            LifecycleFailed?.Invoke(id, load, 502);
+            LifecycleFailed?.Invoke(id, load, 502, error is UnauthorizedAccessException
+                ? "The operating system denied access while changing the provider state."
+                : "Mango encountered a local I/O or system error while changing the provider state.");
             throw;
         }
         finally
@@ -874,7 +877,8 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         if (a.Model.Id == b.Model.Id) return true;
         if (a.Model.Instance is null && WouldDisplace(a) || b.Model.Instance is null && WouldDisplace(b))
             return true;
-        return a.Endpoint.Id == b.Endpoint.Id && !a.Model.Yolo && !b.Model.Yolo;
+        return a.Endpoint.Id == b.Endpoint.Id && !a.Model.Yolo && !b.Model.Yolo &&
+            (a.Model.Instance is null || b.Model.Instance is null);
     }
 
     public bool NeedsPreparation(ServingPlacement placement)
@@ -936,8 +940,8 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                 return new(AdmissionStatus.Wait, ModeSwitchWait);
             if (ExclusiveBlocker(snapshot, placement.Endpoint) is { } blocker)
                 return new(AdmissionStatus.Wait, blocker);
-            if (HasUnsettled(id) || !model.Eligible || model.Instance is { Busy: true } || resources is null && (activeModels.GetValueOrDefault(id).Count >= (model.Instance?.Slots ?? 1) ||
-                !model.Yolo && activeModels.Any(item => item.Key != id && item.Value.Endpoint == model.EndpointId)))
+            if (HasUnsettled(id) || !model.Eligible || model.Instance is { Busy: true } ||
+                resources is null && activeModels.GetValueOrDefault(id).Count >= (model.Instance?.Slots ?? 1))
                 return new(AdmissionStatus.Wait, "The deployment is loading or busy.");
             ResourceReservation? reservation = null;
             if (resources is not null)
@@ -1028,22 +1032,35 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation, reservation.Cancellation);
         var submitted = false;
         var settled = false;
-        BenchmarkResult? result = null;
         var log = BeginBenchmarkLog?.Invoke(id, workload, pass);
         try
         {
-            result = await BenchmarkProtocol.RunAsync(model, adapter, workload, pass, () => submitted = true,
+            var result = await BenchmarkProtocol.RunAsync(model, adapter, workload, pass, () => submitted = true,
                 () => settled = true, linked.Token);
+            log?.Invoke(result, null, null);
             return result;
         }
-        catch (ProviderFailure error) when (error.AllocationFailure)
+        catch (ProviderFailure error)
         {
-            await resources!.AllocationFailedAsync(reservation);
+            log?.Invoke(null, error.Status, error.Message);
+            if (error.AllocationFailure)
+                await resources!.AllocationFailedAsync(reservation);
+            throw;
+        }
+        catch (OperationCanceledException) when (linked.IsCancellationRequested)
+        {
+            log?.Invoke(null, null, "Benchmark was interrupted.");
+            throw;
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or UnauthorizedAccessException)
+        {
+            log?.Invoke(null, 502, error is UnauthorizedAccessException
+                ? "The operating system denied access during the benchmark."
+                : "Mango could not exchange benchmark data with the provider.");
             throw;
         }
         finally
         {
-            log?.Invoke(result);
             await FinishExecutionAsync(model, adapter, reservation, !submitted || settled);
         }
     }

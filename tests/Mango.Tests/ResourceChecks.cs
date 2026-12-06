@@ -52,6 +52,7 @@ internal static class ResourceChecks
         var blockCall = int.MaxValue;
         var blocked = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var holdForcedSample = false;
+        var interruptedBenchmarks = 0;
         var forcedStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var finishForced = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var builder = WebApplication.CreateSlimBuilder();
@@ -100,6 +101,11 @@ internal static class ResourceChecks
         await resources.InitializeAsync();
         await using var providers = new ProviderCatalog(directory, resources);
         await providers.InitializeAsync();
+        providers.BeginBenchmarkLog = (_, _, _) => (result, status, reason) =>
+        {
+            if (result is null && status is null && reason is not null)
+                Interlocked.Increment(ref interruptedBenchmarks);
+        };
         var endpoint = await providers.ConfigureAsync(new(null, ProviderProfile.LlamaSingle, ProviderMode.Attached,
             fixture.Urls.Single(), null, false, null, null), default);
         endpointId = endpoint.Id;
@@ -185,6 +191,10 @@ internal static class ResourceChecks
             () => resources.TryAdmit(model, endpoint, Chat, ResourceWork.Execute))));
         Check(racing.Count(result => result.Reservation is not null) == 2, "racing requests share exactly two native slots");
         var running = racing.Where(result => result.Reservation is not null).Select(result => result.Require()).ToArray();
+        var second = model with { Model = model.Model with { Id = "second", NativeId = "second" } };
+        Check(!providers.Conflicts(new(model, endpoint, null, Chat), new(second, endpoint, null, Chat)),
+            "distinct resident models on the same provider do not reserve each other's inference slots");
+        resources.TryAdmit(second, endpoint, Chat, ResourceWork.Execute).Require().Complete();
         running[0].Complete(settled: false);
         running[1].Complete();
         Check(resources.TryAdmit(model, endpoint, Chat, ResourceWork.Execute).Status == AdmissionStatus.Wait,
@@ -215,6 +225,7 @@ internal static class ResourceChecks
         Check(resources.RouteTiming(model, Chat.Operation).GenerationTokensPerSecond == 25, "native generation rate is preferred");
         await resources.ClientArrivedAsync(default);
         var partial = Profile(model.Id);
+        Check(Volatile.Read(ref interruptedBenchmarks) == 1, "preempting a benchmark reports a cancellation without an HTTP failure");
         Check(!partial.GetProperty("complete").GetBoolean() && partial.GetProperty("measurements").GetArrayLength() == 1 &&
             partial.GetProperty("error").ValueKind == JsonValueKind.Null, "client arrival interrupts and retains the finished pass");
         var incoming = resources.TryAdmit(model, endpoint, Chat, ResourceWork.Execute).Require();
