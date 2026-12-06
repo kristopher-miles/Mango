@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Json;
 using System.Text.Json;
 using Mango.Host;
 using Mango.Providers;
@@ -31,6 +32,7 @@ internal static class ResourceChecks
             });
         Check(visited.SetEquals([3, 4]), "fresh creation identities exclude reused-parent PID ancestry and its subtree while retaining live workers");
         await CheckLoadedLmStudioBenchmarkAsync(root);
+        await CheckRepresentativeMediaBenchmarksAsync();
         await CheckColdBenchmarkSlotsAsync(root);
         await CheckOfflineLauncherReleaseAsync(root);
         await CheckTransientReleaseRecoveryAsync(root);
@@ -554,6 +556,51 @@ internal static class ResourceChecks
         await late;
         Check(lateRelease.Error is null && !loaded && !providers.HasUnsettledLoad(deployment),
             "release waits for late load completion, then unloads and verifies absence");
+    }
+
+    private static async Task CheckRepresentativeMediaBenchmarksAsync()
+    {
+        using var fixture = new BenchmarkInputFixture();
+        using var client = new HttpClient(fixture);
+        var endpoint = new ProviderEndpoint(Guid.NewGuid(), ProviderProfile.LmStudio, ProviderMode.Attached,
+            "http://127.0.0.1", null, null, null);
+        var options = new ModelOptions(null, [], null, null, null, null, 0);
+        var model = new ProviderModel("fixture", "fixture", "fixture", "Fixture", null, ["text", "image"], ["text"],
+            [InferenceOperation.Chat, InferenceOperation.Speech], [new("loaded", 512, 1, "fixture")], 512, false, false, null, []);
+        var deployment = new Deployment(endpoint.Id, model, options, true, false, null);
+        var adapter = new LmStudioAdapter(client, endpoint);
+        var image = await BenchmarkProtocol.RunAsync(deployment, adapter, new(InferenceOperation.Chat, 256), "short",
+            () => { }, () => { }, default);
+        Check(image.Workload.MediaItems == 1 && image.PromptTokens == 55 && fixture.ChatInputs.SequenceEqual([false, false, true]),
+            "a rejected text benchmark on an image-capable model measures a representative image input");
+        var speech = await BenchmarkProtocol.RunAsync(deployment, adapter, new(InferenceOperation.Speech, 4096), "warm",
+            () => { }, () => { }, default);
+        Check(speech.Workload.Units == 60 && fixture.SpeechLengths.SequenceEqual([4096, 60]),
+            "a speech benchmark records the accepted short input length after a long-input refusal");
+    }
+
+    private sealed class BenchmarkInputFixture : HttpMessageHandler
+    {
+        internal List<bool> ChatInputs { get; } = [];
+        internal List<int> SpeechLengths { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage message, CancellationToken cancellation)
+        {
+            using var document = JsonDocument.Parse(await message.Content!.ReadAsStringAsync(cancellation));
+            var payload = document.RootElement;
+            if (message.RequestUri!.AbsolutePath == "/v1/audio/speech")
+            {
+                var length = payload.GetProperty("input").GetString()!.Length;
+                SpeechLengths.Add(length);
+                if (length > 100) return new(HttpStatusCode.BadRequest);
+                return new(HttpStatusCode.OK) { Content = new ByteArrayContent([1]) };
+            }
+            var content = payload.GetProperty("messages")[0].GetProperty("content");
+            var hasImage = content.ValueKind == JsonValueKind.Array && content[1].GetProperty("type").GetString() == "image_url";
+            ChatInputs.Add(hasImage);
+            if (!hasImage) return new(HttpStatusCode.BadRequest);
+            return new(HttpStatusCode.OK) { Content = JsonContent.Create(new { usage = new { prompt_tokens = 55 } }) };
+        }
     }
 
     private static async Task CheckColdBenchmarkSlotsAsync(string root)

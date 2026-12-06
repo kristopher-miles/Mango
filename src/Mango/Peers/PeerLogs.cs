@@ -123,7 +123,12 @@ internal sealed partial class PeerNetwork
         var at = clock.GetUtcNow();
         return (result, status, reason) => Logs.Queue(config, new(Guid.NewGuid(), LogKind.Benchmark, at, config.Node, config.Name,
             Deployment: deployment, Task: workload.Operation, Outcome: result is not null ? "completed" : status is null ? "cancelled" : "failed",
-            Reason: reason is null ? pass : $"{pass}: {reason}", Status: status,
+            Reason: reason is not null ? $"{pass}: {reason}" : result?.Workload switch
+            {
+                { Operation: InferenceOperation.Chat, MediaItems: > 0 } => $"{pass} (image input)",
+                { Operation: InferenceOperation.Speech } speech => $"{pass} ({speech.Units} characters)",
+                _ => pass
+            }, Status: status,
             PromptTokens: result?.PromptTokens, OutputTokens: result?.OutputTokens, FirstTokenMilliseconds: result?.FirstToken?.TotalMilliseconds,
             ElapsedMilliseconds: result?.Elapsed.TotalMilliseconds, TokensPerSecond: result?.TokensPerSecond, Items: workload.Items,
             CompletedAt: clock.GetUtcNow()));

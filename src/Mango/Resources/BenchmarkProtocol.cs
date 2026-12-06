@@ -10,7 +10,7 @@ namespace Mango.Resources;
 
 internal sealed record BenchmarkResult(TimeSpan Elapsed, int? PromptTokens, int? OutputTokens,
     TimeSpan? FirstToken, double? PromptMilliseconds, double? TokensPerSecond, int? CachedTokens, bool? ReusedCache,
-    bool ProviderGenerationRate = false);
+    Workload Workload, bool ProviderGenerationRate = false);
 
 internal static class BenchmarkProtocol
 {
@@ -19,6 +19,8 @@ internal static class BenchmarkProtocol
     internal const int SpeedContext = 256;
     internal const int SpeedOutput = 128;
     internal const string LegacyContextFailure = "The provider did not confirm the intended benchmark context was processed.";
+    internal const string LegacyInputRejection = "The provider rejected the request parameters or input limits.";
+    private const string SampleImage = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+xX2QAAAAASUVORK5CYII=";
 
     internal sealed class ChatCalibration
     {
@@ -76,15 +78,42 @@ internal static class BenchmarkProtocol
         var token = timeout.Token;
         try
         {
-            using HttpContent content = operation == InferenceOperation.Transcription ? Audio(instance.Id, workload)
-                : JsonContent.Create(await PayloadAsync(model, adapter, workload, pass, token, calibration, ProbeChatAsync));
-            await adapter.ConfirmDeploymentAsync(operation, model.Model, instance, token);
-            var started = Stopwatch.GetTimestamp();
-            submitted();
-            using var response = await adapter.ExecuteAsync(operation, content, token);
-            if (!response.IsSuccessStatusCode)
-                settled();
-            await ProviderAdapter.RequireInferenceSuccessAsync(response, token, chat: operation == InferenceOperation.Chat);
+            var (firstResponse, started) = await SubmitAsync(workload);
+            using var initial = firstResponse;
+            HttpResponseMessage? retryResponse = null;
+            try { await ProviderAdapter.RequireInferenceSuccessAsync(initial, token, chat: operation == InferenceOperation.Chat); }
+            catch (ProviderFailure error) when (RejectedInput(initial.StatusCode) && !error.AllocationFailure)
+            {
+                var fallback = operation switch
+                {
+                    InferenceOperation.Chat when (pass is "short" or SpeedPass) && model.Model.Inputs.Contains("image") =>
+                        SampleWorkload(operation) with { MediaItems = 1 },
+                    InferenceOperation.Speech when workload.Units > SampleWorkload(operation).Units => SampleWorkload(operation),
+                    _ => workload
+                };
+                if (fallback == workload)
+                {
+                    if (operation == InferenceOperation.Speech)
+                        throw new ProviderFailure(error.Status, $"The provider rejected the speech benchmark sample ({workload.Units} characters).");
+                    throw;
+                }
+                initial.Dispose();
+                workload = fallback;
+                (retryResponse, started) = await SubmitAsync(workload);
+            }
+            using var retry = retryResponse;
+            var response = retry ?? initial;
+            try
+            {
+                if (retry is not null)
+                    await ProviderAdapter.RequireInferenceSuccessAsync(retry, token, chat: operation == InferenceOperation.Chat);
+            }
+            catch (ProviderFailure error) when (RejectedInput(response.StatusCode) && !error.AllocationFailure)
+            {
+                throw new ProviderFailure(error.Status, operation == InferenceOperation.Chat
+                    ? "The provider rejected both text-only and image benchmark inputs."
+                    : $"The provider rejected the speech benchmark sample ({workload.Units} characters).");
+            }
             if (operation == InferenceOperation.Chat && response.Content.Headers.ContentType?.MediaType == "text/event-stream")
             {
                 using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(token));
@@ -145,7 +174,8 @@ internal static class BenchmarkProtocol
             else
             {
                 await using var stream = await response.Content.ReadAsStreamAsync(token);
-                if (pass == SpeedPass && (response.Content.Headers.ContentType?.MediaType == "application/json" ||
+                if ((pass == SpeedPass || operation == InferenceOperation.Speech) &&
+                    (response.Content.Headers.ContentType?.MediaType == "application/json" ||
                     await stream.ReadAsync(new byte[1], token) == 0))
                 {
                     settled();
@@ -155,7 +185,8 @@ internal static class BenchmarkProtocol
             }
             settled();
             var elapsed = Stopwatch.GetElapsedTime(started);
-            if (pass != SpeedPass && operation is (InferenceOperation.Chat or InferenceOperation.Embeddings or InferenceOperation.SystemOne))
+            if (pass != SpeedPass && workload.MediaItems == 0 &&
+                operation is (InferenceOperation.Chat or InferenceOperation.Embeddings or InferenceOperation.SystemOne))
             {
                 var reserved = operation == InferenceOperation.Embeddings ? 0 : operation == InferenceOperation.Chat ? Output : 128;
                 var target = workload.Units - reserved;
@@ -167,11 +198,14 @@ internal static class BenchmarkProtocol
                         ? $"The provider did not report benchmark input usage. Expected {minimum}–{maximum} tokens."
                         : $"The provider processed {promptTokens} benchmark input tokens. Expected {minimum}–{maximum}.");
             }
+            if (operation == InferenceOperation.Chat && workload.MediaItems != 0 && promptTokens is { } measured)
+                workload = workload with { Units = (long)measured + (pass == SpeedPass ? SpeedOutput : Output) };
             return new(elapsed, promptTokens, outputTokens, firstToken, promptMilliseconds,
                 tokensPerSecond is > 0 ? tokensPerSecond : outputTokens is > 1 && firstToken is { } first && lastToken is { } last &&
                     last > first && (pass != SpeedPass || !StreamLooksBuffered(first, last))
                     ? (outputTokens - 1) / (last - first).TotalSeconds : null, cachedTokens,
-                pass == "reuse" && cachedTokens.HasValue ? cachedTokens > 0 : null, ProviderGenerationRate: tokensPerSecond is > 0);
+                pass == "reuse" && workload.MediaItems == 0 && cachedTokens.HasValue ? cachedTokens > 0 : null,
+                workload, ProviderGenerationRate: tokensPerSecond is > 0);
         }
         catch (JsonException)
         {
@@ -180,6 +214,19 @@ internal static class BenchmarkProtocol
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         {
             throw new ProviderFailure(504, "The local benchmark exceeded its time limit.");
+        }
+
+        async Task<(HttpResponseMessage Response, long Started)> SubmitAsync(Workload actual)
+        {
+            using HttpContent content = operation == InferenceOperation.Transcription ? Audio(instance.Id, actual)
+                : JsonContent.Create(await PayloadAsync(model, adapter, actual, pass, token, calibration, ProbeChatAsync));
+            await adapter.ConfirmDeploymentAsync(operation, model.Model, instance, token);
+            var started = Stopwatch.GetTimestamp();
+            submitted();
+            var response = await adapter.ExecuteAsync(operation, content, token);
+            if (!response.IsSuccessStatusCode)
+                settled();
+            return (response, started);
         }
 
         async Task<int?> ProbeChatAsync(JsonObject payload)
@@ -208,6 +255,8 @@ internal static class BenchmarkProtocol
             catch (JsonException) { return null; }
         }
     }
+
+    private static bool RejectedInput(System.Net.HttpStatusCode status) => (int)status is 400 or 413 or 422;
 
     // A short warm prompt followed by one late burst cannot separate provider decode from buffering.
     internal static bool StreamLooksBuffered(TimeSpan? first, TimeSpan? last) =>
@@ -261,6 +310,13 @@ internal static class BenchmarkProtocol
                 var message = new JsonObject { ["role"] = "user" };
                 payload["messages"] = new JsonArray(message);
                 payload["max_tokens"] = pass == SpeedPass ? SpeedOutput : Output;
+                if (workload.MediaItems != 0)
+                {
+                    payload["stream"] = false;
+                    message["content"] = new JsonArray(new JsonObject { ["type"] = "text", ["text"] = "Describe this image briefly." },
+                        new JsonObject { ["type"] = "image_url", ["image_url"] = new JsonObject { ["url"] = SampleImage } });
+                    break;
+                }
                 payload["stream"] = true;
                 payload["stream_options"] = new JsonObject { ["include_usage"] = true };
                 if (pass == SpeedPass)

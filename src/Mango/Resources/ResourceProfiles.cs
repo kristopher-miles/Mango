@@ -482,8 +482,19 @@ internal sealed partial class ResourceProtection
                     var config = Configuration(model);
                     var runtime = model.Instance?.ResourceFingerprint;
                     var operations = Operations(model, endpoint);
-                    return operations.Select(operation => new Target(model, endpoint, operation, config, runtime ?? "",
-                        FindBudget(model, endpoint, operation), MatchProfile(model.Id, operation, config, runtime)));
+                    return operations.Select(operation =>
+                    {
+                        var profile = MatchProfile(model.Id, operation, config, runtime);
+                        var imageChat = operation == InferenceOperation.Chat && model.Model.Inputs.Contains("image");
+                        if (profile is not null && (imageChat || operation == InferenceOperation.Speech))
+                            profile = profile with
+                            {
+                                Error = profile.Error == BenchmarkProtocol.LegacyInputRejection ? null : profile.Error,
+                                Speed = imageChat && profile.Speed?.Error == BenchmarkProtocol.LegacyInputRejection ? null : profile.Speed
+                            };
+                        return new Target(model, endpoint, operation, config, runtime ?? "",
+                            FindBudget(model, endpoint, operation), profile);
+                    });
                 }).ToArray();
         }
     }
@@ -745,13 +756,16 @@ internal sealed partial class ResourceProtection
                     continue;
                 BeginMeasurement(name, model.EndpointId);
                 var result = await providers.BenchmarkAsync(model.Id, workload, name, instance.ResourceFingerprint, cancellation, calibration);
-                var pass = EndMeasurement(workload, name, result.Elapsed) with
+                var imageBenchmark = target.Operation == InferenceOperation.Chat && result.Workload.MediaItems != 0;
+                var pass = EndMeasurement(result.Workload, imageBenchmark ? "warm" : name, result.Elapsed) with
                 {
                     LoadIdentity = LoadIdentity(model), PromptTokens = result.PromptTokens, OutputTokens = result.OutputTokens, FirstToken = result.FirstToken,
                     PromptMilliseconds = result.PromptMilliseconds, TokensPerSecond = result.TokensPerSecond,
                     CachedTokens = result.CachedTokens, ReusedCache = result.ReusedCache
                 };
                 profile = await SavePassAsync(profile, pass);
+                if (imageBenchmark)
+                    break;
             }
             if (!target.CanColdLoad || profile.Measurements.Any(pass => pass.Pass == "cold"))
                 await SaveProfileAsync(profile with { Complete = true, Updated = clock.GetUtcNow() });
