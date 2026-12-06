@@ -180,7 +180,7 @@
   function sortedNodes() {
     return [...latest.nodes].sort((a,b)=>Number(a.role==="leech")-Number(b.role==="leech") || (a.name||a.id).localeCompare(b.name||b.id));
   }
-  function compareCards(nodes) {
+  function compareCards(nodes, rows) {
     const grid = ui("comparison"), metric = ui("compare-metric").value;
     const series = nodes.map(n => points(windowFrames,n.id,metric));
     const max = scaleFor(series), focused = document.activeElement?.dataset?.node;
@@ -188,7 +188,11 @@
       const button = element("button",null,"monitor-preview");
       button.type="button"; button.dataset.node=node.id; button.setAttribute("aria-pressed",String(selected===node.id));
       button.setAttribute("aria-label",`Inspect ${node.name} on the serving timeline`);
-      button.append(element("strong",node.name||node.id),element("span",node.role==="leech" ? "Leech" : node.accepting ? "Accepting" : "Paused"),element("b",valueText(lastValue(series[i]))));
+      const inbound = rows.find(row => row.node.id === node.id && row.request.state !== "completed");
+      const direction = node.role === "leech" ? "Ingress" : inbound ? `From ${inbound.origin}` : "No active requests";
+      button.append(element("strong", node.name || node.id),
+        element("span", node.role === "leech" ? "Leech" : node.accepting ? "Accepting" : "Paused"),
+        element("small", direction, "preview-route"), element("b", valueText(lastValue(series[i]))));
       button.addEventListener("click",()=>{ ui("scope").value=node.id; ui("resource-node").value=node.id; render(); });
       return button;
     });
@@ -228,6 +232,8 @@
   function renderPaths(nodes,scope,rows) {
     const relevant=rows.filter(r=>!scope || r.node.id===scope || r.request.origin===scope);
     const paths=ui("paths"), models=ui("models");
+    setText(ui("path-title"), held == null ? "Request paths" : "Latest request paths");
+    setText(ui("model-title"), held == null ? "Loaded models" : "Models loaded now");
     const active=relevant.filter(r=>r.request.state!=="completed").length;
     setText(ui("path-count"),active+" active · "+relevant.length+" reported");
     paths.replaceChildren(...relevant.slice(0,32).map(({node,request,origin})=>{
@@ -293,7 +299,7 @@
     const foot = windowFrames.length===1 ? "First observation. Rates need two consecutive reports." :
       windowFrames.length+" observations · "+axisTime.format(windowFrames[0].at)+"–"+axisTime.format(end);
     setText(ui("sample-note"),foot+" · Token rates use completed requests. Dotted traces show partial totals.");
-    renderResources(nodes); compareCards(nodes); renderPaths(nodes,scope.value,rows);
+    renderResources(nodes); compareCards(nodes,rows); renderPaths(nodes,scope.value,rows);
   }
   function choice(id,handler=render){ui(id).addEventListener("change",handler);}
   choice("scope",()=>{if(ui("scope").value)ui("resource-node").value=ui("scope").value;render();});

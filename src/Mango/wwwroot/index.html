@@ -123,7 +123,7 @@
   <div id="activity-board" hidden>
     <div class="monitor-inspector">
       <label for="activity-cursor">Inspect time</label><input id="activity-cursor" type="range" min="0" max="0" value="0">
-      <time id="activity-time"></time><button type="button" id="activity-live" aria-pressed="true">Live</button>
+      <time id="activity-time"></time><button type="button" id="activity-live" aria-pressed="true">Latest</button>
     </div>
     <div id="activity-composite">
       <div class="monitor-top">
@@ -141,9 +141,9 @@
           <div id="activity-resources"></div>
           <div class="monitor-device"><label>GPU device<select id="activity-device"></select></label></div><div id="activity-memory"></div>
         </section>
-        <section class="monitor-panel"><header><h2>Latest request paths</h2><span id="activity-path-count"></span></header>
+        <section class="monitor-panel"><header><h2 id="activity-path-title">Request paths</h2><span id="activity-path-count"></span></header>
           <div id="activity-paths" class="monitor-paths"></div>
-          <h3 class="monitor-subhead">Models loaded now</h3><div id="activity-models" class="monitor-models"></div>
+          <h3 id="activity-model-title" class="monitor-subhead">Loaded models</h3><div id="activity-models" class="monitor-models"></div>
         </section>
       </div>
     </div>

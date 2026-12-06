@@ -6,7 +6,7 @@
     serving: ["Serving", "Configure a provider. Make its models ready."],
     "serving/aliases": ["Alias ratings", "Edit ratings for a shared model alias."],
     "serving/measurements": ["Measurements", "Observed benchmark results for the selected model."],
-    activity: ["Activity", "Serving capacity and request traffic across your network."],
+    activity: ["Network activity", "Serving capacity and request traffic across your network."],
     requests: ["Requests", "Live requests and retained history."],
     "network/nodes": ["Network", "Your computers and their last observed state."],
     "network/queue": ["Queue", "How long a request may wait for capacity."],
