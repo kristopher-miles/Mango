@@ -142,9 +142,7 @@ internal static class PeerRoutes
                 return;
             }
             context.Items[typeof(PeerAuthentication)] = access;
-            var route = request.Path.Value ?? "";
-            peers.ObservePeer(access.Node, request, refresh: route is "/peer/ping" ||
-                route.StartsWith("/peer/key/", StringComparison.Ordinal) || route.StartsWith("/peer/inference/", StringComparison.Ordinal));
+            peers.ObservePeer(access.Node, request);
             await next(context);
         });
 

@@ -25,7 +25,10 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
     private readonly SemaphoreSlim wake = new(0, 1);
     private readonly SemaphoreSlim transportWake = new(0, 1);
     private readonly CancellationTokenSource stopping = new();
-    private readonly ConcurrentDictionary<Guid, string> mismatches = new();
+    private static readonly TimeSpan MismatchInterval = TimeSpan.FromSeconds(10);
+    private readonly object mismatchLock = new();
+    private readonly Dictionary<Guid, Mismatch> mismatches = [];
+    private readonly record struct Mismatch(DateTimeOffset EligibleAt, string? Digest);
     private readonly ConcurrentDictionary<Guid, PeerContact> contacts = new();
     private readonly HttpClient http = CreatePeerClient(8, peerHandler);
     private readonly HttpClient inferenceHttp = CreatePeerClient(MaxIngress, peerHandler);
@@ -110,7 +113,7 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
                 ReachableAtLastCheck = last?.Reachable,
                 Release = peerReleases.GetValueOrDefault(node.Id)?.Release,
                 Compatible = peerReleases.GetValueOrDefault(node.Id)?.Compatible,
-                Current = last is { Reachable: true } && last.Digest == current.Digest && !Incompatible(node.Id)
+                Current = last is { Reachable: true } && current.MatchesDigest(last.Digest) && !Incompatible(node.Id)
             };
         });
         return new
@@ -186,7 +189,7 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
             var daily = NextDaily();
             while (!cancellation.IsCancellationRequested)
             {
-                var delay = daily - clock.GetUtcNow();
+                var delay = NextReconciliation(daily) - clock.GetUtcNow();
                 if (delay > TimeSpan.Zero)
                     await WaitForWakeAsync(wake, delay, cancellation);
                 try
@@ -196,9 +199,7 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
                         await ReconcileAsync(cancellation, gate: !Ready);
                         daily = NextDaily();
                     }
-                    foreach (var item in mismatches.ToArray())
-                        if (mismatches.TryRemove(item) && Snapshot.Nodes.TryGetValue(item.Key, out var node) && !node.Removed)
-                            await ReconcileOneAsync(node, cancellation);
+                    await ReconcileMismatchesAsync(cancellation);
                     if (Interlocked.Exchange(ref refreshCatalog, 0) != 0)
                         await PublishCatalogAsync(cancellation);
                 }
@@ -292,9 +293,49 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
     private void QueueMismatch(Guid node, string? digest)
     {
         var current = Snapshot;
-        if (PeerCredentials.IsSecret(digest) && digest != current.Digest && current.Self is not null &&
-            current.Nodes.TryGetValue(node, out var known) && !known.Removed && mismatches.TryAdd(node, digest!))
-            Wake();
+        if (!PeerCredentials.IsSecret(digest) || current.MatchesDigest(digest) || current.Self is null ||
+            !current.Nodes.TryGetValue(node, out var known) || known.Removed)
+            return;
+        lock (mismatchLock)
+        {
+            var previous = mismatches.GetValueOrDefault(node);
+            mismatches[node] = previous with { Digest = digest };
+            if (previous.Digest is null)
+                Wake();
+        }
+    }
+
+    private DateTimeOffset NextReconciliation(DateTimeOffset daily)
+    {
+        lock (mismatchLock)
+            return mismatches.Values.Where(item => item.Digest is not null).Select(item => item.EligibleAt).Append(daily).Min();
+    }
+
+    private async Task ReconcileMismatchesAsync(CancellationToken cancellation)
+    {
+        Guid[] due;
+        lock (mismatchLock)
+        {
+            var now = clock.GetUtcNow();
+            var eligible = mismatches.Where(item => item.Value.EligibleAt <= now).ToArray();
+            foreach (var item in eligible.Where(item => item.Value.Digest is null))
+                mismatches.Remove(item.Key);
+            due = eligible.Where(item => item.Value.Digest is not null).Select(item => item.Key).ToArray();
+        }
+
+        foreach (var id in due)
+        {
+            string? digest;
+            lock (mismatchLock)
+            {
+                digest = mismatches[id].Digest;
+                mismatches[id] = new(clock.GetUtcNow() + MismatchInterval, null);
+            }
+            var current = Snapshot;
+            if (!current.MatchesDigest(digest) && !current.MatchesDigest(contacts.GetValueOrDefault(id)?.Digest) &&
+                current.Nodes.TryGetValue(id, out var node) && !node.Removed && !Incompatible(id))
+                await ReconcileOneAsync(node, cancellation);
+        }
     }
 
     internal async Task<bool> RefreshTransportAsync(CancellationToken cancellation)

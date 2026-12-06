@@ -231,7 +231,7 @@ internal sealed partial class PeerNetwork
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", current.Token);
             request.Headers.Add(NodeHeader, current.Self!.Id.ToString("N"));
             request.Headers.Add(NetworkHeader, current.Records.Identity!.Id.ToString("N"));
-            request.Headers.Add(DigestHeader, current.Digest);
+            request.Headers.Add(DigestHeader, current.AdvertiseDigest(contacts.GetValueOrDefault(peer.Id)?.Digest));
             request.Headers.Add(RevisionHeader, current.Latest.ToString(System.Globalization.CultureInfo.InvariantCulture));
             request.Headers.Add(ReleaseHeader, Release.Wire);
             request.Headers.Add(AttemptHeader, Convert.ToBase64String(JsonSerializer.SerializeToUtf8Bytes(metadata, Json)));

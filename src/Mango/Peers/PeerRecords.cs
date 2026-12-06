@@ -169,6 +169,11 @@ internal sealed record NetworkRecords(NetworkIdentity? Identity, AuthorityRecord
 
 internal sealed class PeerSnapshot
 {
+    // Preserve the original Windows wire digest and accept pre-fix Unix digests during rollout.
+    private static readonly JsonSerializerOptions DigestJson = new(SnapshotFile<PeerDisk>.Json) { NewLine = "\r\n" };
+    private static readonly JsonSerializerOptions LegacyUnixDigestJson = new(DigestJson) { NewLine = "\n" };
+    private readonly Lazy<string> legacyUnixDigest;
+
     public PeerSnapshot(PeerDisk disk, string? token)
     {
         Disk = disk;
@@ -181,9 +186,17 @@ internal sealed class PeerSnapshot
             !member.Removed && member.Device == local.Device && PeerCredentials.Verify(token, member.Verifier) ? member : null;
         Latest = Math.Max(Disk.LastObserved, Math.Max(Records.Identity?.Generation.Time ?? 0,
             Versions.Select(version => version.Revision.Time).DefaultIfEmpty().Max()));
-        Digest = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(
-            new { Records.Identity, Versions }, SnapshotFile<PeerDisk>.Json)));
+        Digest = ComputeDigest(DigestJson);
+        legacyUnixDigest = new(() => ComputeDigest(LegacyUnixDigestJson));
     }
+
+    private string ComputeDigest(JsonSerializerOptions options) => Convert.ToHexString(SHA256.HashData(
+        JsonSerializer.SerializeToUtf8Bytes(new { Records.Identity, Versions }, options)));
+
+    public bool MatchesDigest(string? digest) => digest == Digest ||
+        PeerCredentials.IsSecret(digest) && digest == legacyUnixDigest.Value;
+
+    public string AdvertiseDigest(string? known) => MatchesDigest(known) ? known! : Digest;
 
     public PeerDisk Disk { get; }
     public NetworkRecords Records => Disk.Records;

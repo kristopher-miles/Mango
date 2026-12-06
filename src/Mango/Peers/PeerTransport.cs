@@ -156,19 +156,20 @@ internal sealed partial class PeerNetwork
                 latest = current;
             response.Headers[NodeHeader] = self.Id.ToString("N");
             response.Headers[NetworkHeader] = identity.Id.ToString("N");
-            response.Headers[DigestHeader] = latest.Digest;
+            response.Headers[DigestHeader] = latest.AdvertiseDigest(response.HttpContext.Request.Headers[DigestHeader].ToString());
             response.Headers[RevisionHeader] = latest.Latest.ToString(System.Globalization.CultureInfo.InvariantCulture);
             return Task.CompletedTask;
         });
     }
 
-    public void ObservePeer(Guid peer, HttpRequest request, bool refresh)
+    public void ObservePeer(Guid peer, HttpRequest request)
     {
         var digest = request.Headers[DigestHeader].ToString();
         if (!PeerCredentials.IsSecret(digest))
             return;
         RecordContact(peer, true, digest);
-        if (refresh)
+        // A ping already belongs to an exchange. Treat only independent work as a reconciliation hint.
+        if (request.Path.StartsWithSegments("/peer/key") || request.Path.StartsWithSegments("/peer/inference"))
             QueueMismatch(peer, digest);
     }
 
@@ -187,7 +188,7 @@ internal sealed partial class PeerNetwork
                 request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", from.Token);
                 request.Headers.Add(NodeHeader, self.Id.ToString("N"));
                 request.Headers.Add(NetworkHeader, identity.Id.ToString("N"));
-                request.Headers.Add(DigestHeader, from.Digest);
+                request.Headers.Add(DigestHeader, from.AdvertiseDigest(contacts.GetValueOrDefault(peer.Id)?.Digest));
                 request.Headers.Add(RevisionHeader, from.Latest.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 request.Headers.Add(ReleaseHeader, Release.Wire);
                 if (body is not null)
@@ -360,7 +361,7 @@ internal sealed partial class PeerNetwork
             return ReconcileResult.Unavailable;
         if (!ping.Authenticated)
             return ReconcileResult.Incomplete;
-        if (ping.Digest == current.Digest)
+        if (current.MatchesDigest(ping.Digest))
             return ReconcileResult.Synchronized;
         Interlocked.Increment(ref digestMerges);
         try
