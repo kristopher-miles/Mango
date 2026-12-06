@@ -458,6 +458,10 @@ internal sealed partial class ResourceProtection
         if (profile?.Error == "The request does not fit current RAM or per-device VRAM reserves." ||
             profile is { Operation: InferenceOperation.Chat, Error: BenchmarkProtocol.LegacyContextFailure })
             profile = profile with { Error = null };
+        if (profile is { Operation: InferenceOperation.Chat, Error: BenchmarkProtocol.LegacyInputRejection or
+                "The provider rejected the request because it exceeds its context limit." } &&
+            profile.Measurements.Any(pass => pass.Pass == "half") && !profile.Measurements.Any(pass => pass.Pass == "full"))
+            profile = profile with { Error = null };
         return profile is { Error: MissingColdAllowance } &&
             profile.Measurements.Any(pass => pass.Pass == "cold" && pass.ObservedIncrement is not null)
             ? profile with { Error = null } : profile;
@@ -755,7 +759,8 @@ internal sealed partial class ResourceProtection
                 if (profile.Measurements.Any(item => item.Pass == name))
                     continue;
                 BeginMeasurement(name, model.EndpointId);
-                var result = await providers.BenchmarkAsync(model.Id, workload, name, instance.ResourceFingerprint, cancellation, calibration);
+                var measuredWorkload = name == "reuse" ? profile.Measurements.FirstOrDefault(item => item.Pass == "full")?.Workload ?? workload : workload;
+                var result = await providers.BenchmarkAsync(model.Id, measuredWorkload, name, instance.ResourceFingerprint, cancellation, calibration);
                 var imageBenchmark = target.Operation == InferenceOperation.Chat && result.Workload.MediaItems != 0;
                 var pass = EndMeasurement(result.Workload, imageBenchmark ? "warm" : name, result.Elapsed) with
                 {

@@ -88,6 +88,8 @@ internal static class BenchmarkProtocol
                 {
                     InferenceOperation.Chat when (pass is "short" or SpeedPass) && model.Model.Inputs.Contains("image") =>
                         SampleWorkload(operation) with { MediaItems = 1 },
+                    InferenceOperation.Chat when pass == "full" && workload.Units >= 100 =>
+                        workload with { Units = workload.Units - Math.Min(64, workload.Units / 100) },
                     InferenceOperation.Speech when workload.Units > SampleWorkload(operation).Units => SampleWorkload(operation),
                     _ => workload
                 };
@@ -110,9 +112,13 @@ internal static class BenchmarkProtocol
             }
             catch (ProviderFailure error) when (RejectedInput(response.StatusCode) && !error.AllocationFailure)
             {
-                throw new ProviderFailure(error.Status, operation == InferenceOperation.Chat
-                    ? "The provider rejected both text-only and image benchmark inputs."
-                    : $"The provider rejected the speech benchmark sample ({workload.Units} characters).");
+                var reason = operation switch
+                {
+                    InferenceOperation.Chat when workload.MediaItems != 0 => "The provider rejected both text-only and image benchmark inputs.",
+                    InferenceOperation.Chat => $"The provider rejected the full-context benchmark with the target reduced to {workload.Units} tokens.",
+                    _ => $"The provider rejected the speech benchmark sample ({workload.Units} characters)."
+                };
+                throw new ProviderFailure(error.Status, reason);
             }
             if (operation == InferenceOperation.Chat && response.Content.Headers.ContentType?.MediaType == "text/event-stream")
             {

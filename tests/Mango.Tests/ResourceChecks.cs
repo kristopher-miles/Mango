@@ -459,6 +459,11 @@ internal static class ResourceChecks
                 return;
             }
             Interlocked.Increment(ref calls);
+            if (tokens > 490)
+            {
+                context.Response.StatusCode = 400;
+                return;
+            }
             await context.Response.WriteAsync($"data: {{\"choices\":[{{\"delta\":{{\"content\":\"ok\"}}}}],\"usage\":{{\"prompt_tokens\":{tokens},\"completion_tokens\":1}}}}\n\ndata: [DONE]\n\n");
         });
         await fixture.StartAsync();
@@ -491,8 +496,13 @@ internal static class ResourceChecks
             Check(resources.RouteTiming(model, Chat.Operation).GenerationTokensPerSecond > 20 && speedCalls == 2 &&
                 !Profile().GetProperty("speed").GetProperty("providerGenerationRate").GetBoolean(),
                 "idle retry labels stream estimates and excludes the stream footer");
-            Check(calls == 4 && probeCalls == 2 && loads == 0 && unloads == 0 && loaded && !Profile().GetProperty("complete").GetBoolean(),
-                "provider usage calibrates all chat passes with a 53-token envelope while preserving the running configuration");
+            var passes = Profile().GetProperty("measurements").EnumerateArray().ToArray();
+            var full = passes.Single(item => item.GetProperty("pass").GetString() == "full");
+            var reuse = passes.Single(item => item.GetProperty("pass").GetString() == "reuse");
+            Check(calls == 5 && probeCalls == 2 && loads == 0 && unloads == 0 && loaded && !Profile().GetProperty("complete").GetBoolean() &&
+                full.GetProperty("workload").GetProperty("units").GetInt64() == 507 &&
+                reuse.GetProperty("promptTokens").GetInt32() == full.GetProperty("promptTokens").GetInt32(),
+                "chat calibration preserves the running configuration and reuses the accepted full-context input after a refusal");
 
             await settings.UpdateAsync(value => value with { BenchmarkPolicy = BenchmarkPolicy.Never });
             loaded = false;
