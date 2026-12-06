@@ -240,6 +240,21 @@ internal sealed partial class ResourceProtection : IDisposable
             return CheckedLoadCost(model, operation) is { } peak && FitsAdditionalLoad(peak);
     }
 
+    internal DeviceHeadroom[] ActivityHeadroom()
+    {
+        lock (sync)
+        {
+            if (CurrentObservation is not { } observation)
+                return [];
+            var reserve = (long)settings.Value.EffectiveVramReserveMiB * MiB;
+            return observation.Devices.Where(device => !device.Integrated).Select(device =>
+                new DeviceHeadroom(device.Name, device.TotalBytes, device.UsedBytes,
+                    device is { TotalBytes: { } total, UsedBytes: { } used }
+                        ? Math.Max(0, total - used - reserve - reservations.Sum(item => Unused(item, observation, device.Id)))
+                        : null)).ToArray();
+        }
+    }
+
     internal static bool Covers(Workload limit, Workload actual) =>
         limit.Operation == actual.Operation && limit.Units >= actual.Units;
 

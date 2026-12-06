@@ -256,7 +256,7 @@ internal sealed class ServingQueue : IAsyncDisposable
             entry.State.State, entry.State.Reason ?? (entry.State.State == AttemptState.Waiting ? entry.WaitingReason : null),
             entry.QueueMilliseconds ?? clock.GetElapsedTime(entry.QueuedAt).TotalMilliseconds,
             entry.LoadingAt is { } loadingAt ? (entry.LoadMilliseconds ?? 0) + clock.GetElapsedTime(loadingAt).TotalMilliseconds : entry.LoadMilliseconds,
-            entry.LoadingAt is not null, work.Payload.Usage, work.Access.KeyName);
+            entry.LoadingAt is not null, work.Payload.Usage, work.Access.KeyName, work.Access.KeyId);
 
     private void WaitingReason(Entry entry, string? reason)
     {

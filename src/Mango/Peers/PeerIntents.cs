@@ -5,7 +5,7 @@ namespace Mango.Peers;
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record SharedModelUpdate(Guid Owner, string Deployment, Revision? Revision,
-    string? Alias, Dictionary<string, int?>? Ratings, ModelServing? Serving);
+    string? Alias, Dictionary<string, int?>? Ratings, ModelServing? Serving, Dictionary<string, int?>? ExpectedRatings = null);
 
 [JsonUnmappedMemberHandling(JsonUnmappedMemberHandling.Disallow)]
 internal sealed record SharedProviderUpdate(Guid Owner, Guid? Id, Revision? Revision,
@@ -38,21 +38,33 @@ internal sealed partial class PeerNetwork
                 throw new PeerFailure(404, "Select a model on an enrolled node.");
             var existing = current.Records.Models.FirstOrDefault(model => model.Id == id && !model.Removed);
             var localModel = input.Owner == self.Id ? providers.View.Models.FirstOrDefault(model => model.Id == input.Deployment) : null;
+            var modelRatings = new ModelRatings(current, providers.View.Models.ToDictionary(model => model.Id, StringComparer.Ordinal));
             if (existing is null && (!local || localModel is null))
                 throw new PeerFailure(404, "The shared deployment was not found.");
             var justPublished = local && input.Revision is null && existing is not null &&
-                localModel is not null && Matches(existing, localModel);
+                localModel is not null && (Matches(existing, localModel) || Matches(EffectiveRatings(existing, modelRatings), localModel));
             if (existing?.Revision != input.Revision && !justPublished)
                 throw new PeerFailure(409, "This requested model configuration changed. Review its current values.", "conflict");
             if (existing is null && current.Records.Models.Length >= PeerLimits.Models)
                 throw new PeerFailure(409, "The network model record limit was reached.");
             var identifiers = localModel?.ProviderIdentifiers ?? current.Records.Catalogs.FirstOrDefault(catalog =>
                 catalog.Node == input.Owner)?.Models.FirstOrDefault(model => model.Id == input.Deployment)?.ProviderIdentifiers ?? [];
-            var desired = new SharedModel(id, input.Owner, input.Deployment, Next(current, self.Id),
-                alias ?? identifiers.FirstOrDefault(ProviderCatalog.ValidAlias), input.Ratings!,
-                Serving: input.Serving ?? existing?.Serving, AliasExplicit: alias is not null);
+            var exactName = existing is not null ? modelRatings.Name(existing) : localModel is not null ? ModelRatings.ExactName(localModel) : null;
+            var currentRatings = modelRatings.Exact(exactName)?.Ratings ?? existing?.Ratings ?? [];
+            if (input.ExpectedRatings is { } expectedRatings && !SameRatings(currentRatings, expectedRatings))
+                throw new PeerFailure(409, "The rating for this model changed. Review its current values.", "conflict");
+            var ratingChanged = !SameRatings(currentRatings, input.Ratings!);
+            var revision = Next(current, self.Id);
+            var desired = (existing ?? new SharedModel(id, input.Owner, input.Deployment, revision, alias, [])) with
+            {
+                Revision = revision, Alias = alias ?? identifiers.FirstOrDefault(ProviderCatalog.ValidAlias),
+                Ratings = ratingChanged ? input.Ratings! : existing?.Ratings ?? input.Ratings!,
+                RatingsRevision = ratingChanged ? revision : existing?.RatingsRevision ?? (existing?.Ratings.Count > 0 ? existing.Revision : null),
+                Serving = input.Serving ?? existing?.Serving, AliasExplicit = alias is not null,
+                ExactName = ProviderIdentity.PublicIdentifier(exactName) ? exactName : null
+            };
             if (existing is not null && existing.AliasExplicit == desired.AliasExplicit &&
-                Matches(existing, desired.UserAlias, desired.Ratings, desired.Serving))
+                !ratingChanged && Matches(existing, desired.UserAlias, desired.Ratings, desired.Serving))
                 return current.Disk;
             return current.Disk with { Records = current.Records.Merge(NetworkRecords.Empty with
             {
@@ -80,15 +92,19 @@ internal sealed partial class PeerNetwork
         if (model.Options.Revision != input.Revision)
             throw new PeerFailure(409, "This model changed. Review its current values.", "conflict");
         var existing = current.Records.Models.FirstOrDefault(item => item.Owner == self.Id && item.Deployment == input.Id);
-        if (existing is not null && !Matches(existing, model))
+        var modelRatings = new ModelRatings(current, providers.View.Models.ToDictionary(item => item.Id, StringComparer.Ordinal));
+        if (existing is not null && !Matches(existing, model) && !Matches(EffectiveRatings(existing, modelRatings), model))
             throw new PeerFailure(409, "A shared model change is pending. Review its requested settings in Serving.");
-        await SetModelIntentAsync(request, new(self.Id, input.Id, existing?.Revision, input.Alias, input.Ratings ?? [],
+        var ratings = input.Ratings is { } entered && !SameRatings(entered, model.Options.Ratings)
+            ? entered : modelRatings.Exact(ModelRatings.ExactName(model))?.Ratings ?? model.Options.Ratings;
+        await SetModelIntentAsync(request, new(self.Id, input.Id, existing?.Revision, input.Alias, ratings,
             new(input.ServedContext, input.EmbeddingDimensions,
                 string.IsNullOrWhiteSpace(input.EmbeddingFamily) ? null : input.EmbeddingFamily.Trim(), input.MediaTokensPerItem)),
             cancellation, local: true);
     }
 
-    public async Task EditRatingsAsync(HttpRequest request, string alias, Dictionary<string, int?> ratings, CancellationToken cancellation)
+    public async Task EditRatingsAsync(HttpRequest request, string alias, Dictionary<string, int?> ratings, CancellationToken cancellation,
+        Dictionary<string, int?>? expected = null)
     {
         if (Snapshot.Records.Identity is null)
         {
@@ -106,15 +122,18 @@ internal sealed partial class PeerNetwork
             if (models.Length == 0)
                 throw new PeerFailure(404, "No shared deployments have this alias.");
             var revision = Next(current, self.Id);
-            var changed = models.Select(model =>
-            {
-                var merged = new Dictionary<string, int?>(model.Ratings, StringComparer.Ordinal);
-                foreach (var (label, rating) in ratings)
-                    merged[label] = rating;
-                if (!PeerValidation.ValidModelSettings(model.Alias, merged, model.Serving))
-                    throw new PeerFailure(400, "Use capability labels and ratings from zero to five, or leave a rating blank.");
-                return model with { Ratings = merged, Revision = revision };
-            }).ToArray();
+            var modelRatings = new ModelRatings(current, localModels);
+            var merged = new Dictionary<string, int?>(modelRatings.Alias(alias)?.AliasRatings ?? [], StringComparer.Ordinal);
+            if (expected is not null && (ratings.Count != expected.Count || ratings.Keys.Any(label =>
+                !expected.TryGetValue(label, out var previous) || merged.GetValueOrDefault(label) != previous)))
+                throw new PeerFailure(409, "The rating for this alias changed. Review its current value.", "conflict");
+            foreach (var (label, rating) in ratings)
+                merged[label] = rating;
+            if (!PeerValidation.ValidModelSettings(alias, merged, null))
+                throw new PeerFailure(400, "Use capability labels and ratings from zero to five, or leave a rating blank.");
+            var changed = models.Select(model => model with { RatedAlias = alias, AliasRatings = merged,
+                AliasRatingRevision = revision, Revision = revision,
+                RatingsRevision = model.RatingsRevision ?? (model.Ratings.Count > 0 ? model.Revision : null) }).ToArray();
             return current.Disk with { Records = current.Records.Merge(NetworkRecords.Empty with
             {
                 Identity = current.Records.Identity, Models = changed
@@ -258,8 +277,13 @@ internal sealed partial class PeerNetwork
         SettingsMatch(desired, model.Options.Ratings, ModelServing.Of(model.Options));
 
     private static bool SettingsMatch(SharedModel desired, Dictionary<string, int?> ratings, ModelServing? serving) =>
-        (desired.Serving is null || desired.Serving == serving) &&
-        desired.Ratings.Count == ratings.Count && desired.Ratings.All(item => ratings.TryGetValue(item.Key, out var value) && value == item.Value);
+        (desired.Serving is null || desired.Serving == serving) && SameRatings(desired.Ratings, ratings);
+
+    private static bool SameRatings(Dictionary<string, int?> left, Dictionary<string, int?> right) =>
+        left.Count == right.Count && left.All(item => right.TryGetValue(item.Key, out var value) && value == item.Value);
+
+    private static SharedModel EffectiveRatings(SharedModel model, ModelRatings ratings) =>
+        ratings.Exact(ratings.Name(model)) is { } exact ? model with { Ratings = exact.Ratings } : model;
 
     private static string? RequestedAlias(SharedModel desired, Deployment model) =>
         desired.AliasExplicit is null && ProviderCatalog.IsLegacyDefaultAlias(model.Model, desired.Alias) ? null : desired.UserAlias;
@@ -300,8 +324,11 @@ internal sealed partial class PeerNetwork
                 }
                 catch (ProviderFailure error) { endpoints[desired.Id] = Report(desired.Revision, error); }
             }
-            foreach (var desired in current.Records.Models.Where(item => item.Owner == self.Id && !item.Removed))
+            var localModels = providers.View.Models.ToDictionary(model => model.Id, StringComparer.Ordinal);
+            var ratings = new ModelRatings(current, localModels);
+            foreach (var requested in current.Records.Models.Where(item => item.Owner == self.Id && !item.Removed))
             {
+                var desired = EffectiveRatings(requested, ratings);
                 var model = providers.View.Models.FirstOrDefault(item => item.Id == desired.Deployment);
                 if (model is null)
                     continue;

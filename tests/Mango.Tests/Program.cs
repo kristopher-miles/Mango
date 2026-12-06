@@ -76,6 +76,7 @@ try
     if (args is ["--strata-media-checks"]) { StrataChecks.CheckMedia(); await StrataChecks.CheckMediaRestartAsync(directory); await ProviderChecks.RunAsync(); return; }
     if (args is ["--video-checks"]) { await VideoChecks.RunAsync(directory); return; }
     if (args is ["--shared-alias-checks"]) { await PeerChecks.RunSharedAliasAsync(directory); return; }
+    if (args is ["--network-statistics-checks"]) { await PeerChecks.CheckNetworkStatisticsAsync(directory); return; }
     if (args is ["--update-checks"]) { await PeerChecks.TestUpdateAsync(directory); Console.WriteLine("Update checks passed."); return; }
     if (args is ["--firewall-checks"]) { TestFirewallScopes(); Console.WriteLine("Firewall checks passed."); return; }
     if (args is ["--peer-recovery-checks"]) { await PeerChecks.RunRecoveryAsync(directory); return; }

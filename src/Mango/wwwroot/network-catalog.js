@@ -254,14 +254,15 @@ function modelWriter(item) {
     read, write: async ({ baseline, changes }) => {
       const next = { ...baseline, ...changes };
       if (shared) await api("network/models", { owner: item.owner, deployment: item.id, revision: baseline.revision,
-        alias: next.alias, ratings: next.ratings, serving: Object.fromEntries(servingFields.map(name => [name, next[name]])) });
+        alias: next.alias, ratings: next.ratings, expectedRatings: baseline.ratings,
+        serving: Object.fromEntries(servingFields.map(name => [name, next[name]])) });
       else await api("providers/models", { id: item.id, ...next });
       return read();
     } });
 }
 function ratingEditor(writer) {
   const fieldset = element("fieldset"), rows = element("div");
-  fieldset.append(element("legend", "Capability ratings · this deployment"), rows);
+  fieldset.append(element("legend", "Exact model ratings"), rows);
   const changed = () => {
     const entries = [...rows.children].map(row => [...row.querySelectorAll("input")]);
     const valid = entries.every(([label, rating]) => label.validity.valid && rating.validity.valid) && new Set(entries.map(([label]) => label.value.trim())).size === entries.length;
@@ -581,11 +582,39 @@ document.addEventListener("mango:administration", () => { renderServing(); });
 
 function aliasModels() {
   const alias = aliasRatingForm.elements.alias.value;
-  return networkView?.identity ? networkView.models.filter(item => item.alias === alias).map(desired => ({ id: desired.deployment, owner: desired.owner, desired }))
+  return networkView?.identity ? networkView.models.filter(item => item.alias?.toLowerCase() === alias.toLowerCase()).map(desired => ({ id: desired.deployment, owner: desired.owner, desired }))
     : (catalogView?.models || []).filter(item => item.alias === alias).map(local => ({ id: local.id, owner: "local", local }));
+}
+function aliasRatingWriter(alias, label, items) {
+  if (!alias || !label || !items.length) return null;
+  const read = async () => {
+    const model = (await api("network")).models.find(item => item.alias?.toLowerCase() === alias.toLowerCase());
+    if (!model) throw new Error("This alias is no longer in the network catalog.");
+    return { rating: model.aliasRatings?.[label] ?? null };
+  };
+  return recordWriter(`alias-rating:${JSON.stringify([alias.toLowerCase(), label])}`, {
+    value: { rating: items[0].desired.aliasRatings?.[label] ?? null }, label: `${alias} · ${label}`, page: "serving",
+    requiresAdmin: () => true, read, write: async ({ baseline, changes }) => {
+      await api("providers/ratings", { alias, ratings: { [label]: changes.rating }, expected: { [label]: baseline.rating } });
+      return read();
+    }, changed: writer => {
+      const fields = aliasRatingForm.elements;
+      if (fields.alias.value === alias && fields.label.value.trim() === label) feedbackFor(writer, document.querySelector("#alias-feedback"));
+    }
+  });
 }
 function renderAliasRating() {
   const fields = aliasRatingForm.elements, items = aliasModels(), label = fields.label.value.trim();
+  if (networkView?.identity) {
+    const writer = aliasRatingWriter(fields.alias.value, label, items);
+    if (document.activeElement !== fields.rating) fields.rating.value = writer?.value.rating ?? "";
+    fields.rating.placeholder = "Unrated";
+    document.querySelector("#alias-scope").textContent = "Alias ratings apply to the shared name. Each exact model has its own ratings.";
+    const feedback = document.querySelector("#alias-feedback");
+    if (writer) feedbackFor(writer, feedback);
+    else feedback.textContent = "Choose an alias and a capability.";
+    return;
+  }
   const values = items.map(item => modelWriter(item).value.ratings?.[label] ?? null);
   const mixed = values.some(value => value !== values[0]);
   if (document.activeElement !== fields.rating) fields.rating.value = mixed ? "" : values[0] ?? "";
@@ -610,10 +639,18 @@ aliasRatingForm.elements.rating.addEventListener("input", event => {
   if (event.isComposing) return;
   const fields = aliasRatingForm.elements;
   if (!aliasRatingForm.checkValidity() || !fields.label.value.trim()) { document.querySelector("#alias-feedback").textContent = "Choose an alias and enter a capability label and a rating from 0 to 5, or leave the rating blank."; return; }
+  if (networkView?.identity) {
+    aliasRatingWriter(fields.alias.value, fields.label.value.trim(), aliasModels())?.change("rating", inputValue(fields.rating));
+    return;
+  }
   for (const item of aliasModels()) {
     const writer = modelWriter(item);
     writer.change("ratings", { ...writer.value.ratings, [fields.label.value.trim()]: inputValue(fields.rating) });
   }
   renderAliasRating();
 });
-aliasRatingForm.elements.rating.addEventListener("blur", () => { for (const item of aliasModels()) modelWriter(item).flush(); });
+aliasRatingForm.elements.rating.addEventListener("blur", () => {
+  const fields = aliasRatingForm.elements, items = aliasModels();
+  if (networkView?.identity) aliasRatingWriter(fields.alias.value, fields.label.value.trim(), items)?.flush();
+  else for (const item of items) modelWriter(item).flush();
+});

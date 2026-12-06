@@ -9,7 +9,7 @@
 <script src="/network-catalog.js" defer></script>
 <script src="/enrollment.js" defer></script>
 <script src="/network.js" defer></script>
-<script src="/activity.js" defer></script><script src="/dashboard.js" defer></script>
+<script src="/network-activity.js" defer></script><script src="/activity.js" defer></script><script src="/dashboard.js" defer></script>
 <script src="/telemetry.js" defer></script><script src="/resources.js" defer></script>
 <script src="/logs.js" defer></script>
 </head><body>
@@ -17,13 +17,13 @@
 <header class="app-sidebar" aria-label="Mango workspace">
 <a class="brand" aria-label="Mango home" href="#/overview"><img src="/mango.svg" alt="" width="30" height="30"><span>Mango</span></a>
 <div class="host-identity"><strong id="sidebar-node">This computer</strong><span id="sidebar-network" class="muted">Local workspace</span></div>
-<nav id="primary-nav" class="primary-nav" aria-label="Main navigation"><a href="#/overview" aria-label="Overview"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#overview"></use></svg><span>Overview</span></a><a href="#/serving" aria-label="Serving"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#provider"></use></svg><span>Serving</span></a><a href="#/activity" aria-label="Activity"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#activity"></use></svg><span>Activity</span></a><a href="#/network/nodes" aria-label="Network"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#network"></use></svg><span>Network</span></a><a href="#/protection/activity" aria-label="Protection"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#protection"></use></svg><span>Protection</span></a><a href="#/system/startup" aria-label="System"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#system"></use></svg><span>System</span></a></nav>
+<nav id="primary-nav" class="primary-nav" aria-label="Main navigation"><a href="#/overview" aria-label="Overview"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#overview"></use></svg><span>Overview</span></a><a href="#/serving" aria-label="Serving"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#provider"></use></svg><span>Serving</span></a><a href="#/activity" aria-label="Activity"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#activity"></use></svg><span>Activity</span></a><a href="#/requests" aria-label="Requests"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#requests"></use></svg><span>Requests</span></a><a href="#/network/nodes" aria-label="Network"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#network"></use></svg><span>Network</span></a><a href="#/protection/activity" aria-label="Protection"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#protection"></use></svg><span>Protection</span></a><a href="#/system/startup" aria-label="System"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#system"></use></svg><span>System</span></a></nav>
 <div class="rail-status"><div class="contribution-status"><span class="muted">This computer</span><strong id="rail-contribution">Checking…</strong></div><div class="administration-actions"><button id="theme-toggle" type="button" class="quiet icon-control" aria-label="Switch to light mode" title="Switch to light mode"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#sun"></use></svg></button><button id="admin-control" class="admin-control" type="button"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#lock"></use></svg><span id="admin-label" class="sr-only">Not joined</span></button></div><button id="pending-edits" class="quiet" type="button" hidden>Unfinished changes</button></div>
 </header>
 <div id="admin-toast" class="lock-toast" hidden><span role="status"></span> <button type="button" class="quiet" id="toast-unlock">Unlock</button></div>
 <main id="main-content" tabindex="-1"><div class="page-heading"><div><h1 id="page-title" tabindex="-1">Overview</h1><p id="page-description" class="muted"></p></div><p id="status" role="status">Opening local session…</p></div>
 <nav id="page-tabs" class="page-tabs" aria-label="Page views"></nav><div id="workspace" hidden>
-<section data-page="overview" class="page " hidden><div class="overview-grid"><div><section class="panel resource-chart"><div class="panel-heading"><h2>Local resources</h2><span id="chart-freshness" class="muted">Waiting for observations</span></div><div id="resource-metrics" class="metric-grid"></div><label id="chart-device-label" class="compact" hidden>GPU memory device<select id="chart-device"></select></label><svg id="resource-chart" viewBox="0 0 800 220" role="img" aria-labelledby="chart-title chart-description"><title id="chart-title">Local resource usage over the last ten minutes</title><desc id="chart-description">No observations yet.</desc></svg><p id="chart-limitation" class="muted"></p></section><section class="panel"><div class="panel-heading"><h2>Recent work</h2><a href="#/activity" class="icon-control" aria-label="View activity" title="View activity"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#chevron"></use></svg></a></div><p id="overview-feed-status" class="muted" role="status">Loading recent work…</p><ul id="overview-activity" class="work-list"></ul></section></div><aside>
+<section data-page="overview" class="page " hidden><div class="overview-grid"><div><section class="panel resource-chart"><div class="panel-heading"><h2>Local resources</h2><span id="chart-freshness" class="muted">Waiting for observations</span></div><div id="resource-metrics" class="metric-grid"></div><label id="chart-device-label" class="compact" hidden>GPU memory device<select id="chart-device"></select></label><svg id="resource-chart" viewBox="0 0 800 220" role="img" aria-labelledby="chart-title chart-description"><title id="chart-title">Local resource usage over the last ten minutes</title><desc id="chart-description">No observations yet.</desc></svg><p id="chart-limitation" class="muted"></p></section><section class="panel"><div class="panel-heading"><h2>Recent work</h2><a href="#/requests" class="icon-control" aria-label="View requests" title="View requests"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#chevron"></use></svg></a></div><p id="overview-feed-status" class="muted" role="status">Loading recent work…</p><ul id="overview-activity" class="work-list"></ul></section></div><aside>
 <section class="panel computer-panel">
   <div class="panel-heading"><h2>This computer</h2><span class="contribution-current" role="img" aria-label="Contribution setting up to date" title="Contribution setting up to date"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#check"></use></svg></span></div>
   <p id="resource-state" class="state-line" role="status">Checking contribution…</p>
@@ -98,7 +98,7 @@
     </fieldset></form><p id="qualification-empty" class="muted">Models appear after the provider reports its inventory.</p></div>
   <section id="selected-measurements" hidden><h3>Measurements</h3></section>
 </section></div></section>
-<section data-page="serving/aliases" class="page " hidden><section class="panel settings-panel"><h2>Alias capability ratings</h2><p id="alias-scope" class="muted">Changes affect every deployment with the selected alias.</p><form id="alias-rating-form">
+<section data-page="serving/aliases" class="page " hidden><section class="panel settings-panel"><h2>Alias capability ratings</h2><p id="alias-scope" class="muted">Changes apply to the selected alias across the network.</p><form id="alias-rating-form">
           <fieldset>
             <legend>Set a capability rating for an alias</legend>
             <div class="inputs">
@@ -110,7 +110,30 @@
 
         </form><p id="alias-feedback" class="field-status" role="status"></p></section></section>
 <section data-page="serving/measurements" class="page " hidden><section class="panel"><h2 id="measurement-title">Benchmark measurements</h2><p id="resource-benchmark" class="muted"></p><div class="actions"><button id="resource-benchmark-missing" type="button" class="secondary" disabled title="Force benchmarks for models without a valid sample on this host. Active local work will be interrupted.">Benchmark missing on this computer</button><span class="muted">Interrupts active local work.</span></div><p id="resource-missing-feedback" class="field-status" role="status"></p><div id="measurements-home"><div id="measurement-detail"><p id="measure-feedback" class="field-status" role="status"></p><p id="resource-profile" class="muted"></p><ul id="resource-passes" class="work-list"></ul><div class="actions" id="measurement-controls"><span class="muted">Forcing a benchmark interrupts active local work.</span><button id="resource-retry" type="button" class="secondary">Force benchmark</button></div></div></div><a href="#/serving">Back to Serving</a></section></section>
-<section data-page="activity" class="page" hidden><div class="panel request-feed">
+<section data-page="activity" class="page network-activity" hidden>
+  <div class="activity-toolbar">
+    <div class="activity-switch" role="group" aria-label="Activity layout">
+      <button type="button" data-activity-layout="composite" aria-pressed="true"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#composite"></use></svg>Composite</button>
+      <button type="button" data-activity-layout="split" aria-pressed="false"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#overview"></use></svg>Split</button>
+    </div>
+    <div class="activity-freshness"><span id="activity-coverage">Connecting…</span><time id="activity-updated"></time></div>
+  </div>
+  <p id="activity-notice" class="warning" role="status" hidden></p>
+  <div id="activity-composite" hidden>
+    <section class="panel activity-capacity">
+      <div class="activity-section-heading"><h2>Network capacity</h2><span id="activity-first-class"></span></div>
+      <div id="activity-metrics" class="activity-metrics"></div>
+      <div class="activity-loaded"><h3>Loaded models</h3><div id="activity-models" class="activity-models"></div></div>
+    </section>
+    <section class="panel activity-traffic">
+      <div class="activity-section-heading"><h2>Request flow</h2><span>Reported requests · last 10 min</span></div>
+      <div class="activity-flow-heading" aria-hidden="true"><span>Ingress</span><span>Serving</span></div>
+      <div id="activity-flow" role="region" aria-label="Request flow from ingress to serving nodes" tabindex="0"></div>
+    </section>
+  </div>
+  <section id="activity-nodes" hidden><div class="activity-section-heading"><h2 id="activity-nodes-title">Network nodes</h2><span id="activity-nodes-count"></span></div><div id="activity-cards" class="activity-cards"></div></section>
+</section>
+<section data-page="requests" class="page" hidden><div class="panel request-feed">
         <div class="request-band live-band"><h2>Live requests</h2><span id="requests-status" role="status" class="muted"></span></div>
         <div class="request-head request-grid" aria-hidden="true"></div>
         <div id="active-requests" class="active-requests" role="region" aria-label="Live requests"></div>
@@ -312,7 +335,14 @@
         <p class="muted">Mango starts in the tray and waits for you to open the browser.</p>
 
         <p id="startup-status" class="action-status" role="status"></p>
-      </form><p id="startup-unavailable" class="muted" hidden>Windows startup is available when Mango uses its default data directory.</p></section></section>
+      </form><p id="startup-unavailable" class="muted" hidden>Windows startup is available when Mango uses its default data directory.</p></section>
+<section class="panel settings-panel"><h2>Network activity</h2><form id="settings-network-activity">
+  <label>Activity refresh interval (seconds)<input name="activityRefreshSeconds" type="number" min="2" max="300" step="1" required aria-describedby="activity-refresh-help"></label>
+  <p id="activity-refresh-help" class="muted">Refreshes while the Activity tab is visible. Default 5 seconds.</p>
+  <label>Minimum first-class quality rating<input name="firstClassMinimumRating" type="number" min="1" max="5" step="1" required aria-describedby="activity-rating-help"></label>
+  <p id="activity-rating-help" class="muted">Sets the minimum model rating for first-class capacity on this computer. Default 4 out of 5.</p>
+  <p id="network-activity-settings-feedback" class="field-status" role="status"></p>
+</form></section></section>
 <section data-page="system/ports" class="page" hidden><section class="panel settings-panel"><form id="node-port">
         <p id="node-port-conflict" class="warning" role="status" hidden></p>
         <p id="node-port-current" class="muted"></p>

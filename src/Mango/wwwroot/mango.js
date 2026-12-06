@@ -33,14 +33,14 @@ let view, settingsWriter, startupWriter;
 let portConflictShown = false;
 const administration = { token: null, expiresAt: null, timer: null, locking: false, pendingRevocation: null };
 
-async function api(path, body, method = body == null ? "GET" : "PUT", administrationToken) {
+async function api(path, body, method = body == null ? "GET" : "PUT", administrationToken, signal) {
   if (!token) throw new Error("Open Mango again to start a local session.");
   if (administration.token && administration.expiresAt && Date.parse(administration.expiresAt) <= Date.now()) setAdministration(null);
   const headers = { Authorization: `Bearer ${token}` };
   if (administrationToken || administration.token) headers["Mango-Admin"] = administrationToken || administration.token;
   const sentAdministration = headers["Mango-Admin"];
   if (body != null) headers["Content-Type"] = "application/json";
-  const response = await fetch(`/api/local/${path}`, { method, headers,
+  const response = await fetch(`/api/local/${path}`, { method, headers, signal,
     body: body != null ? JSON.stringify(body) : undefined, cache: "no-store" });
   if (!response.ok) {
     const details = await response.json().catch(() => ({}));
@@ -269,7 +269,7 @@ async function loadSettings() {
       values.vramReserveMiB != null && values.vramReserveMiB < view.defaultVramReserveMiB) ? "Acknowledge the reduced reserve before it takes effect." : null,
     changed: () => { if (settingsWriter) syncLocalPreferences(); }
   });
-  for (const [id, feedback] of [["settings-activity", "protection-feedback"], ["settings-memory", "memory-feedback"], ["settings-benchmarks", "benchmark-feedback"]])
+  for (const [id, feedback] of [["settings-activity", "protection-feedback"], ["settings-network-activity", "network-activity-settings-feedback"], ["settings-memory", "memory-feedback"], ["settings-benchmarks", "benchmark-feedback"]])
     bindPreferences(settingsWriter, document.querySelector(`#${id}`), document.querySelector(`#${feedback}`), { exclude: ["acceptReducedReserve"] });
   for (const input of document.querySelectorAll("[data-setting]")) {
     const feedback = input.closest("section")?.querySelector(`[data-setting-status="${input.dataset.setting}"]`);
@@ -356,8 +356,8 @@ async function refreshPage(polling = false) {
   if (overview || route.group === "network" || route.group === "serving") jobs.push(readOverviewSource("network", loadNetwork, error => document.querySelector("#network-status").textContent = error.message));
   if (overview) jobs.push(loadOverviewHistory());
   if (["system/startup", "system/ports", "system/updates"].includes(route.page)) jobs.push(loadRelease().catch(error => document.querySelector("#release-status").textContent = error.message));
-  if (["activity", "system/logging", "system/data"].includes(route.page) &&
-      (!polling || !pendingLogReads && (route.page !== "activity" || performance.now() >= nextActivityLogPoll)))
+  if (["requests", "system/logging", "system/data"].includes(route.page) &&
+      (!polling || !pendingLogReads && (route.page !== "requests" || performance.now() >= nextActivityLogPoll)))
     jobs.push(loadLogs().catch(logError));
   await Promise.allSettled(jobs);
   if (overview) renderOverviewAttention();

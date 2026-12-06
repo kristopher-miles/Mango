@@ -35,6 +35,8 @@ internal sealed record LocalSettings
     public bool DailyUpdates { get; init; }
     public bool PinVersion { get; init; }
     public int? NodePort { get; init; }
+    public int ActivityRefreshSeconds { get; init; } = 5;
+    public int FirstClassMinimumRating { get; init; } = 4;
 
     public static string? Validate(LocalSettings settings)
     {
@@ -54,6 +56,10 @@ internal sealed record LocalSettings
             return $"Memory reserves must be between 0 and {MaximumReserveMiB} MiB.";
         if (settings.NodePort is < 1 or > 65535)
             return "The node port must be between 1 and 65535.";
+        if (settings.ActivityRefreshSeconds is < 2 or > 300)
+            return "Activity refresh must be between 2 and 300 seconds.";
+        if (settings.FirstClassMinimumRating is < 1 or > 5)
+            return "The minimum first-class rating must be between 1 and 5.";
         return null;
     }
 
@@ -107,6 +113,8 @@ internal sealed record LocalSettingsPatch(Dictionary<string, JsonElement>? Chang
                     "maintenanceDeferred" => next with { MaintenanceDeferred = Read<bool>() },
                     "dailyUpdates" => next with { DailyUpdates = Read<bool>() },
                     "pinVersion" => next with { PinVersion = Read<bool>() },
+                    "activityRefreshSeconds" => next with { ActivityRefreshSeconds = Read<int>() },
+                    "firstClassMinimumRating" => next with { FirstClassMinimumRating = Read<int>() },
                     _ => throw new PeerFailure(400, $"Unknown preference: {name}.")
                 };
             }

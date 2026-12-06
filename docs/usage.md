@@ -56,6 +56,23 @@ Load the model in its provider or use the authorized **Load** action. Use **Refr
 
 Give compatible deployments the same alias to serve requests on either host. Chat deployments under one alias can have different context and input capabilities. Mango uses each request's inputs and estimated context when selecting a host, checks for current work, and prefers a placement that can run without displacing another resident model. A request that needs the larger context or image input can wait on the host that supports it. The shared alias lists the largest observed context available to the caller.
 
+An exact provider model name has one set of capability ratings across the enrolled network. A matching deployment automatically uses those ratings. Edit an alias's own ratings in Serving under **Alias ratings**. An alias rating applies to the alias and leaves the exact models' ratings intact.
+
+## Network activity and capacity
+
+Open **Activity** for the network view. **Composite** shows the fleet and its request paths. **Split** gives each contributor its own tile. **Requests** contains the request list and retained history. Configure the Activity refresh interval and the first-class rating threshold in Settings. Mango queries the network only while Activity is visible or a client requests these statistics.
+
+Use these Mango endpoints on the local listener or an enrolled node's Tailscale listener. Authenticate with a Mango inference key. The local dashboard can also use its existing session.
+
+| Request | Result |
+| --- | --- |
+| `GET /v1/network/capacity` | Observed nodes, their ten-minute client counts and served models, per-GPU VRAM, and totals for first-class and open first-class nodes. Pass `minimumRating=5` to require a score of five for one query. |
+| `GET /v1/network/capabilities?modality=text` | Rated exact model names and aliases that serve the specified modality. The key needs the matching inference scope. Use `model=NAME` to look up one exact name or alias. Supported modalities are `text`, `image`, `audio`, `embeddings`, and `systemOne`. |
+
+A first-class node is a contributor that can currently serve a text or image model or alias meeting the rating threshold, which defaults to four. It is open after five minutes without a completed request and while it has no running request. The capacity response shows the last three served names on every first-class node and prefers aliases. If retained serving history is unavailable, it shows up to three of that node's highest-rated available models. A modality-specific rating takes precedence when present. Otherwise Mango uses the highest applicable task rating for a model that supports the modality. Unrated entries stay out of the capabilities response.
+
+Each node counts distinct clients using its observed request source and key. Counts include current serving work. VRAM headroom is per discrete GPU and accounts for configured reserves and outstanding reservations. Missing telemetry appears as unknown. The `missing` list identifies peers that did not answer, including peers on older Mango versions. VRAM headroom and serving slots describe observed capacity. Mango still applies its ordinary provider and scheduling checks when loading a specific model.
+
 Use the loopback host URL and current session bearer for the local API. The command `--url` returns the bearer as the `session` fragment. Keep it private. This PowerShell request invokes a chat alias.
 
 ```powershell

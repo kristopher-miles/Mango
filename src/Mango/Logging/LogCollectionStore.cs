@@ -8,6 +8,51 @@ namespace Mango.Logging;
 
 internal sealed partial class LogStore
 {
+    public async Task<(LogEntry[] Entries, bool Truncated)> ReadRecentServingAsync(LogConfiguration config, DateTimeOffset cutoff,
+        CancellationToken cancellation)
+    {
+        await disk.WaitAsync(cancellation);
+        try
+        {
+            if (!Available(config.Epoch) || Configuration.Policy.Mode == RequestLogMode.Off)
+                return ([], false);
+            var now = clock.GetUtcNow();
+            var raw = Path.GetDirectoryName(Partition(DayKey(now), true, config.Node))!;
+            var retained = DayKey(now.AddDays(-Configuration.Policy.RawDays));
+            var cutoffDay = DayKey(cutoff.AddDays(-1));
+            var found = new List<LogEntry>();
+            var examined = 0;
+            (LogEntry[], bool) Result(bool truncated) => Available(config.Epoch) ? (found.ToArray(), truncated) : ([], false);
+            foreach (var day in Folders(raw).OrderDescending(StringComparer.Ordinal))
+            {
+                var dayKey = Path.GetFileName(day);
+                if (string.CompareOrdinal(dayKey, retained) < 0 || found.Count >= 3 && string.CompareOrdinal(dayKey, cutoffDay) < 0)
+                    break;
+                foreach (var segment in Segments(day).Reverse())
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    if (++examined > 128)
+                        return Result(true);
+                    var entries = ReadViewSegment(segment.Path).ToArray();
+                    foreach (var entry in entries.Reverse())
+                    {
+                        if (entry.Node != config.Node || entry.Kind != LogKind.Attempt || entry.Outcome != "completed")
+                            continue;
+                        if ((entry.CompletedAt ?? entry.At) >= cutoff || found.Count < 3)
+                            found.Add(entry);
+                        if (found.Count >= 16384)
+                            return Result(true);
+                    }
+                    if (found.Count >= 3 && entries.Length > 0 && entries.Max(entry => entry.CompletedAt ?? entry.At) < cutoff)
+                        break;
+                }
+            }
+            return Result(false);
+        }
+        catch (Exception error) when (StorageError(error)) { return ([], true); }
+        finally { disk.Release(); }
+    }
+
     public async Task<LogPage> ReadPageAsync(LogEpoch epoch, LogWindow window, Guid node, long after,
         CancellationToken cancellation, bool rawOnly = false, int pageSize = PageSize)
     {

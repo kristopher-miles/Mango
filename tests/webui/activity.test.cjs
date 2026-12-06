@@ -10,8 +10,8 @@ const service = { request: "req", attempt: "second", arrived: started, alias: "c
 const empty = { ingress: [], serving: [], recent: [] };
 
 test("old Activity links share one destination", () => {
-  for (const route of ["activity", "activity/live", "activity/history", "logging", "live-requests"])
-    assert.equal(parseRoute("#/" + route).page, "activity");
+  for (const route of ["requests", "activity/live", "activity/history", "logging", "live-requests"])
+    assert.equal(parseRoute("#/" + route).page, "requests");
 });
 test("one logical row across live ingress, service, retries and eventual logging", () => {
   const oldAttempt = { kind: "attempt", request: "req", attempt: "first", outputTokens: 990, at: started };
@@ -66,7 +66,7 @@ test("identical feed frames and history polls schedule no redraw, including afte
   const fs = require("node:fs"), vm = require("node:vm");
   const jobs = [];
   const context = vm.createContext({
-    module: { exports: {} }, performance: { now: () => 1000 }, route: { page: "activity" },
+    module: { exports: {} }, performance: { now: () => 1000 }, route: { page: "requests" },
     document: { hidden: false }, requestAnimationFrame: callback => jobs.push(callback)
   });
   vm.runInContext(fs.readFileSync(require.resolve("../../src/Mango/wwwroot/activity.js"), "utf8"), context);
@@ -76,7 +76,7 @@ test("identical feed frames and history polls schedule no redraw, including afte
   assert.equal(jobs.length, 1, "coalesce the two initial inputs into one frame");
   context.route.page = "overview";
   jobs.pop()();
-  context.route.page = "activity";
+  context.route.page = "requests";
   context.updateRequestActivity({ ...empty, observedAt: finished });
   context.updateActivityHistory(structuredClone(history), "", "");
   assert.equal(jobs.length, 0);
@@ -93,7 +93,7 @@ test("the elapsed clock stops for empty, hidden and disconnected activity", () =
   const intervals = new Set();
   const cell = { textContent: "" };
   const context = vm.createContext({
-    module: { exports: {} }, document: { hidden: false }, route: { page: "activity" }, cell,
+    module: { exports: {} }, document: { hidden: false }, route: { page: "requests" }, cell,
     performance: { now: () => 0 }, setText: (node, value) => { node.textContent = value; },
     setInterval: callback => { intervals.add(callback); return callback; }, clearInterval: handle => intervals.delete(handle)
   });

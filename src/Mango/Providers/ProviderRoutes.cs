@@ -14,6 +14,8 @@ internal static class ProviderRoutes
     {
         local.MapGet("/providers", () => providers.View);
         MapInference(app, peers);
+        local.MapPut("/providers/ratings", (RatingsRequest request, HttpContext context) =>
+            CommandAsync(context, cancellation => peers.EditRatingsAsync(context.Request, request.Alias ?? "", request.Ratings ?? [], cancellation, request.Expected)));
         if (!LocalSettings.ContributionSupported)
             return;
         local.MapPut("/providers", (EndpointUpdate update, HttpContext context) =>
@@ -38,8 +40,6 @@ internal static class ProviderRoutes
             CommandAsync(context, cancellation => providers.SetYoloAsync(id, update, cancellation)));
         local.MapPut("/providers/{id:guid}/serving", (Guid id, ModelServingUpdate update, HttpContext context) =>
             CommandAsync(context, cancellation => providers.SetProviderServingAsync(id, update.Enabled, cancellation)));
-        local.MapPut("/providers/ratings", (RatingsRequest request, HttpContext context) =>
-            CommandAsync(context, cancellation => peers.EditRatingsAsync(context.Request, request.Alias ?? "", request.Ratings ?? [], cancellation)));
         local.MapPut("/providers/selection", (SelectionRequest request, HttpContext context) =>
             CommandAsync(context, cancellation => providers.SelectAsync(request.Id, cancellation)));
         local.MapPut("/providers/lifecycle", (LifecycleRequest request, HttpContext context) =>
@@ -105,6 +105,10 @@ internal static class ProviderRoutes
     public static void MapInference(WebApplication app, PeerNetwork peers)
     {
         app.MapGet("/v1/models", (HttpContext context) => peers.ModelList(InferenceAccess.Of(context)));
+        app.MapGet("/v1/network/capacity", (int? minimumRating, HttpContext context) => PeerRoutes.HandleAsync(context,
+            token => peers.NetworkCapacityAsync(minimumRating, token)));
+        app.MapGet("/v1/network/capabilities", (string? modality, string? model, HttpContext context) => PeerRoutes.HandleAsync(context,
+            token => peers.NetworkCapabilitiesAsync(modality, model, InferenceAccess.Of(context)!, token)));
         foreach (var operation in Enum.GetValues<InferenceOperation>())
         {
             app.MapPost(InferencePaths.Path(operation), (HttpContext context) =>
@@ -171,7 +175,7 @@ internal static class ProviderRoutes
     }
 
     private sealed record RefreshRequest(Guid? Id);
-    private sealed record RatingsRequest(string? Alias, Dictionary<string, int?>? Ratings);
+    private sealed record RatingsRequest(string? Alias, Dictionary<string, int?>? Ratings, Dictionary<string, int?>? Expected);
     private sealed record SelectionRequest([property: JsonRequired] string? Id);
     private sealed record LifecycleRequest(string Id, [property: JsonRequired] bool Load);
     private sealed record BenchmarkRequest(string Deployment, InferenceOperation Operation, bool SampleOnly = false);

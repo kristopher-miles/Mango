@@ -100,6 +100,7 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
         var current = Snapshot;
         var status = Volatile.Read(ref tailnet);
         var localModels = providers.View.Models.ToDictionary(model => model.Id, StringComparer.Ordinal);
+        var ratings = new ModelRatings(current, localModels);
         var reconciliationStatus = Volatile.Read(ref lastReconciliation);
         var members = current.Nodes.Values.Where(node => !node.Removed).OrderBy(node => node.Joined).ThenBy(node => node.Id)
             .Select((node, index) => (Node: node, JoinOrder: index + 1)).ToArray();
@@ -129,7 +130,11 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
             Nodes = contact.ToArray(),
             Keys = current.Records.Keys.Select(KeyView).ToArray(),
             Models = current.Records.Models.Where(model => !model.Removed)
-                .Select(model => model with { Alias = CatalogAlias(model, current.Self?.Id, localModels) }).ToArray(),
+                .Select(model =>
+                {
+                    var alias = CatalogAlias(model, current.Self?.Id, localModels);
+                    return EffectiveRatings(model, ratings) with { Alias = alias, AliasRatings = ratings.Alias(alias)?.AliasRatings };
+                }).ToArray(),
             ProviderIntents = current.Records.Providers ?? [],
             Catalogs = current.Records.Catalogs,
             QueueWaitSeconds,
@@ -539,7 +544,8 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
                     return null;
                 var identifier = model.ProviderIdentifiers.FirstOrDefault(ProviderCatalog.ValidAlias);
                 return prior.Alias == identifier && prior.AliasExplicit == false ? null :
-                    prior with { Alias = identifier, AliasExplicit = false, Revision = catalog.Revision };
+                    prior with { Alias = identifier, AliasExplicit = false, Revision = catalog.Revision,
+                        RatingsRevision = prior.RatingsRevision ?? (prior.Ratings.Count > 0 ? prior.Revision : null) };
             }).OfType<SharedModel>().ToArray();
             var providerIntents = current.Records.Providers ?? [];
             var addedEndpoints = view.Endpoints.Where(endpoint => providerIntents.All(item => item.Owner != self.Id || item.Id != endpoint.Id))
@@ -564,7 +570,8 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
     private static SharedModel ToShared(Guid node, Deployment deployment, Revision revision) =>
         new(PeerValidation.ModelId(node, deployment.Id), node, deployment.Id, revision,
             deployment.Alias ?? deployment.ProviderIdentifiers.FirstOrDefault(ProviderCatalog.ValidAlias),
-            deployment.Options.Ratings, Serving: ModelServing.Of(deployment.Options), AliasExplicit: deployment.Alias is not null);
+            deployment.Options.Ratings, Serving: ModelServing.Of(deployment.Options), AliasExplicit: deployment.Alias is not null,
+            ExactName: ProviderIdentity.PublicIdentifier(ModelRatings.ExactName(deployment)) ? ModelRatings.ExactName(deployment) : null);
 
     public async ValueTask DisposeAsync()
     {

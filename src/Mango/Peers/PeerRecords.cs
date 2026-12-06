@@ -35,7 +35,9 @@ internal sealed record PeerNode(Guid Id, string Device, string Name, string Addr
 internal sealed record InferenceKey(Guid Id, string Name, InferenceScope[] Scopes, KeyPriority Priority,
     DateTimeOffset? ExpiresAt, Guid CreatedBy, Revision Revision, string Verifier, bool Revoked = false);
 internal sealed record SharedModel(string Id, Guid Owner, string Deployment, Revision Revision, string? Alias,
-    Dictionary<string, int?> Ratings, bool Removed = false, ModelServing? Serving = null, bool? AliasExplicit = null)
+    Dictionary<string, int?> Ratings, bool Removed = false, ModelServing? Serving = null, bool? AliasExplicit = null,
+    string? ExactName = null, Revision? RatingsRevision = null, string? RatedAlias = null,
+    Dictionary<string, int?>? AliasRatings = null, Revision? AliasRatingRevision = null)
 {
     // Older peers read Alias as the routing name. Use a native ID there when they can read it.
     [JsonIgnore] public string? UserAlias => AliasExplicit == false ? null : Alias;
@@ -301,7 +303,12 @@ internal static class PeerValidation
             records.Keys.All(Valid) && records.Keys.Select(key => key.Id).Distinct().Count() == records.Keys.Length &&
             records.Models.All(model => model is not null && Text(model.Id, 180) && model.Owner != Guid.Empty &&
                 Text(model.Deployment, 128) && model.Id == ModelId(model.Owner, model.Deployment) &&
-                Valid(model.Revision) && ValidModelSettings(model.Alias, model.Ratings, model.Serving)) &&
+                Valid(model.Revision) && ValidModelSettings(model.Alias, model.Ratings, model.Serving) &&
+                (model.ExactName is null || ProviderIdentity.PublicIdentifier(model.ExactName)) &&
+                (model.RatingsRevision is null || Valid(model.RatingsRevision.Value) && model.RatingsRevision.Value.CompareTo(model.Revision) <= 0) &&
+                (model.AliasRatings is null ? model.RatedAlias is null && model.AliasRatingRevision is null :
+                    model.RatedAlias is not null && ValidModelSettings(model.RatedAlias, model.AliasRatings, null) &&
+                    model.AliasRatingRevision is { } aliasRevision && Valid(aliasRevision) && aliasRevision.CompareTo(model.Revision) <= 0)) &&
             records.Models.Select(model => model.Id).Distinct(StringComparer.Ordinal).Count() == records.Models.Length &&
             (records.Providers is null || records.Providers.All(ValidProvider) &&
                 records.Providers.DistinctBy(provider => (provider.Owner, provider.Id)).Count() == records.Providers.Length) &&

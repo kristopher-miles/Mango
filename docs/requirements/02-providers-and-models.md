@@ -40,7 +40,7 @@ Mango routes requests through existing serving infrastructure. Each adapter must
 
 **MODEL-04 — I.** Separate user task ratings from protocol support. A model rated highly for coding is not thereby proven to support tools, structured JSON, image input, or a particular decision schema. Request-specific features must be matched against the deployment's actual support.
 
-**MODEL-05 — P, Q12/Q28.** Use shared capability labels with deployment-specific integer ratings from 0 to 5; leave unrated distinct from 0. Allow bulk assignment to an alias, with individual overrides. Enforce exact input/output modality sets for shared aliases initially. Broader subset matching is a later policy choice.
+**MODEL-05 — C in part, Q12/Q28 and December 6, 2026.** Use capability labels with integer ratings from 0 to 5. An exact provider model name shares ratings across its deployments. Each alias has independent ratings, and unrated remains distinct from 0. Query rated models by modality on demand. Broader input/output subset matching for shared aliases is a later policy choice.
 
 **MODEL-06 — C, Q12.** Add a technical output-contract check for embeddings, such as vector dimensions and encoding. This is an explicit extension to the user's modality-only validation rule. Even equal-length embeddings from different models need not share a meaningful vector space: warn about mixing them, and pin an embedding collection to an explicit deployment or owner-declared compatible family. Do not claim to verify semantic equivalence.
 

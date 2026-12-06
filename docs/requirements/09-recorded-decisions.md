@@ -17,6 +17,12 @@ This decision supersedes Q13's completion prerequisite and context-estimate veto
 
 On December 3, 2026, the owner clarified that only an explicit owner action changes the contribution role. Mango reports automatic pauses and includes their reasons. Provider release verification can block a conflicting model operation. A failed cleanup during an activity pause does not extend the quiet cooldown. Each Mango startup discards previous process holds and uses fresh native observations.
 
+## Network activity and ratings · December 6, 2026
+
+Each node reports ten-minute client and served-model totals and per-device VRAM headroom on request. A fleet query collects those reports from enrolled peers and identifies missing responses. A first-class node can serve a text or image model or alias meeting the configurable threshold of four by default. It is open after five minutes without a completed request and while no request is running. The capacity response shares recent model names, preferring aliases, with highest-rated model names as the fallback. It omits individual ratings and request details.
+
+One exact model name shares one rating per capability across the network. Aliases have independent ratings. A separate capability query takes a modality and optionally a model name. Activity queries the network only while visible. The existing detailed request view remains available as Requests.
+
 On December 5, 2026, the owner added headless Linux contribution for Debian-based amd64 hosts. New installations and command-line enrollments start as Leech. The local owner can enable contribution through the same provider and inference protocols used on Windows. Models and slots come from provider inventory. Qualify the first deployment with Librarian on Mentat NAS using its dedicated embedding GPU, supervised provider service, existing Mango network, and managed updates.
 
 ## Main changes in the original questionnaire

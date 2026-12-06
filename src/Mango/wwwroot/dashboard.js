@@ -146,9 +146,9 @@ function renderOverviewAttention() {
     (overviewLogs?.store.shortened && "The storage limit shortened log retention."), "system/logging");
   add("log-drops", "Log storage", (overviewLogs?.store.droppedRecords || overviewLogs?.store.droppedBytes) &&
     `${overviewLogs.store.droppedRecords} records and ${overviewLogs.store.droppedBytes} payload bytes were dropped.`, "system/logging");
-  add("log-collection", "Log collection", overviewLogs?.collection.error, "activity");
-  add("feed", "Live requests", activityFeedError, "activity");
-  add("history", "Recent work", overviewHistoryError, "activity");
+  add("log-collection", "Log collection", overviewLogs?.collection.error, "requests");
+  add("feed", "Live requests", activityFeedError, "requests");
+  add("history", "Recent work", overviewHistoryError, "requests");
 
   const seen = new Set();
   for (const entry of overviewLogs?.entries || []) {
@@ -161,7 +161,7 @@ function renderOverviewAttention() {
     seen.add(key);
     add(entry.id, failedBenchmark ? "Benchmark failed" : "Operational error",
       [entry.nodeName, entry.deployment, entry.reason, entry.status && `HTTP ${entry.status}`, timeLabel(entry.at)].filter(Boolean).join(" · "),
-      failedBenchmark ? "serving/measurements" : "activity");
+      failedBenchmark ? "serving/measurements" : "requests");
   }
   if (networkView && (!networkView.localNode || networkView.reenroll))
     add("network-setup", "Network setup", networkView.reenroll ? "Reconnect this computer to its network." : "Connect this computer to a network.", "network/setup");

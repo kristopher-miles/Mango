@@ -16,6 +16,7 @@ internal static class PeerRoutes
         peers.MapLocalLogs(local);
         network.MapGet("", (HttpRequest request) => peers.View(request));
         network.MapGet("/scheduling", () => peers.SchedulingView());
+        network.MapGet("/activity", (HttpContext context) => HandleAsync(context, peers.NetworkActivityAsync));
         network.MapGet("/events", (HttpContext context) => HandleAsync(context,
             token => peers.WatchDashboardAsync(context, token), noContent: false));
         network.MapPut("/queue", (QueueSettings input, HttpContext context) =>
@@ -156,6 +157,10 @@ internal static class PeerRoutes
         peer.MapPost("/login-code/check", (LoginCodeCheck input, HttpContext context) =>
             peers.Administration!.Check(peers.Snapshot, input, ((PeerAuthentication)context.Items[typeof(PeerAuthentication)]!).Node));
         peer.MapGet("/ping", () => Results.NoContent());
+        peer.MapGet("/statistics", (bool? detail, HttpContext context) => HandleAsync(context,
+            token => peers.ReadNodeActivityAsync(detail == true, token)));
+        peer.MapGet("/capabilities", (string? modality, HttpContext context) => HandleAsync(context,
+            _ => Task.FromResult(peers.ReadNodeCapabilities(modality))));
         peer.MapGet("/versions", () => new PeerVersions(peers.Snapshot.Versions));
         peer.MapPost("/pull", (PeerVersions known) => PeerNetwork.ValidVersions(known.Records)
             ? Results.Json(peers.Snapshot.Records.Delta(known.Records)) : Results.BadRequest());

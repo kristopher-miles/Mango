@@ -4,9 +4,10 @@
   const pages = {
     overview: ["Overview", ""],
     serving: ["Serving", "Configure a provider. Make its models ready."],
-    "serving/aliases": ["Alias ratings", "Set clearly scoped ratings across matching deployments."],
+    "serving/aliases": ["Alias ratings", "Edit ratings for a shared model alias."],
     "serving/measurements": ["Measurements", "Observed benchmark results for the selected model."],
-    activity: ["Activity", "Live requests and retained history."],
+    activity: ["Activity", "Serving capacity and request traffic across your network."],
+    requests: ["Requests", "Live requests and retained history."],
     "network/nodes": ["Network", "Your computers and their last observed state."],
     "network/queue": ["Queue", "How long a request may wait for capacity."],
     "network/keys": ["Access", "Client inference keys and this computer’s public endpoint."],
@@ -28,8 +29,8 @@
     system: [["system/startup", "Host settings"], ["system/logging", "Logging and storage"]]
   };
   const aliases = { "private-network": "network/nodes", providers: "serving", models: "serving",
-    "live-requests": "activity", "public-inference": "network/public", logging: "activity", settings: "protection/activity",
-    "activity/live": "activity", "activity/history": "activity", network: "network/nodes", protection: "protection/activity", system: "system/startup" };
+    "live-requests": "requests", "public-inference": "network/public", logging: "requests", settings: "protection/activity",
+    "activity/live": "requests", "activity/history": "requests", network: "network/nodes", protection: "protection/activity", system: "system/startup" };
 
   function parseRoute(hash) {
     const [raw, query = ""] = hash.replace(/^#\/?/, "").split("?");

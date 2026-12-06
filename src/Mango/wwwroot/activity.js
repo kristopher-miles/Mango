@@ -92,7 +92,7 @@ const activityNodes = new Map();
 const activityClocks = new Map();
 
 function requestActivityRender() {
-  if (!activityFrame && !document.hidden && route.page === "activity")
+  if (!activityFrame && !document.hidden && route.page === "requests")
     activityFrame = requestAnimationFrame(renderActivity);
 }
 
@@ -122,7 +122,7 @@ function updateActivityHistory(view, key, source) {
   requestActivityRender();
 }
 function updateActivityTimers() {
-  const ticking = route.page === "activity" && !document.hidden && !activityFeedError && activityClocks.size > 0;
+  const ticking = route.page === "requests" && !document.hidden && !activityFeedError && activityClocks.size > 0;
   if (!ticking) {
     clearInterval(activityTimer);
     activityTimer = null;
@@ -234,7 +234,7 @@ function populateActivity(parent, items, empty, removed) {
 }
 function renderActivity() {
   activityFrame = null;
-  if (document.hidden || route.page !== "activity") return;
+  if (document.hidden || route.page !== "requests") return;
   const { ingress, recent, serving } = activitySnapshot;
   const ids = new Set([...ingress.map(r => r.id), ...recent.map(r => r.id), ...serving.map(r => r.request)]);
   const overlapping = [...ids].flatMap(id => activityLogs?.byRequest.get(id) || []);

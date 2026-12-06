@@ -174,7 +174,7 @@ internal sealed partial class PeerNetwork
     }
 
     private async Task<PeerReply<T>?> SendAsync<T>(PeerSnapshot from, PeerNode peer, string route, object? body,
-        CancellationToken cancellation, bool refresh = false, TimeSpan? timeout = null)
+        CancellationToken cancellation, bool refresh = false, TimeSpan? timeout = null, bool recordContact = true)
     {
         if (from.Self is not { } self || from.Records.Identity is not { } identity || from.Token is null || DeviceChanged(from) ||
             route != "ping" && Incompatible(peer.Id))
@@ -209,7 +209,7 @@ internal sealed partial class PeerNetwork
                     continue;
                 if (!ObserveRelease(peer.Id, Header(response, ReleaseHeader)))
                 {
-                    RecordContact(peer.Id, true, null);
+                    if (recordContact) RecordContact(peer.Id, true, null);
                     return null;
                 }
                 if (response.StatusCode == HttpStatusCode.Conflict)
@@ -224,14 +224,14 @@ internal sealed partial class PeerNetwork
                 var digest = Header(response, DigestHeader);
                 var result = response.StatusCode == HttpStatusCode.NoContent ? default :
                     await response.Content.ReadFromJsonAsync<T>(Json, deadline.Token);
-                RecordContact(peer.Id, true, digest);
+                if (recordContact) RecordContact(peer.Id, true, digest);
                 if (refresh)
                     QueueMismatch(peer.Id, digest);
                 return new(result, digest);
             }
             catch (Exception error) when (Unavailable(error, cancellation)) { }
         }
-        RecordContact(peer.Id, false, null);
+        if (recordContact) RecordContact(peer.Id, false, null);
         return null;
     }
 

@@ -57,6 +57,8 @@ internal sealed partial class PeerNetwork
             affinity.Clear();
             advice.Clear();
             recentServices.Clear();
+            networkServices.Clear();
+            networkHistoryDroppedAt = null;
             recentIngress.Clear();
             ArmRoutingExpiry();
             foreach (var key in hostUse.Where(item => item.Value.Active == 0).Select(item => item.Key).ToArray())
@@ -465,6 +467,7 @@ internal sealed partial class PeerNetwork
             {
                 if (generation == schedulingGeneration)
                 {
+                    RecordNetworkService(origin, ticket, payload, access, result);
                     if (recentServices.Count == 512)
                         recentServices.Dequeue();
                     recentServices.Enqueue(new(origin, ticket, payload.Shape, clock.GetUtcNow()));

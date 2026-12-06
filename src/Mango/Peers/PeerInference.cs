@@ -44,7 +44,9 @@ internal sealed partial class PeerNetwork
     {
         var request = context.Request;
         var listing = HttpMethods.IsGet(request.Method) &&
-            request.Path.Equals("/v1/models", StringComparison.OrdinalIgnoreCase);
+            (request.Path.Equals("/v1/models", StringComparison.OrdinalIgnoreCase) ||
+                request.Path.Equals("/v1/network/capacity", StringComparison.OrdinalIgnoreCase) ||
+                request.Path.Equals("/v1/network/capabilities", StringComparison.OrdinalIgnoreCase));
         InferenceOperation? operation = HttpMethods.IsPost(request.Method) && request.Path.Value is { } path &&
             InferenceOperations.TryGetValue(path, out var match) ? match : null;
         if (!listing && operation is null)

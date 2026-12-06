@@ -29,7 +29,8 @@ internal sealed record AttemptTrace(Guid Attempt, Guid Node, string Deployment, 
 
 internal sealed record ServingActivity(Guid Request, Guid Attempt, Guid Origin, string Alias, string Deployment,
     KeyPriority Priority, InferenceSource Source, DateTimeOffset Arrived, DateTimeOffset? Finished, AttemptState State,
-    string? Reason, double QueueMilliseconds, double? LoadMilliseconds, bool Loading, RequestUsage Usage, string? KeyName);
+    string? Reason, double QueueMilliseconds, double? LoadMilliseconds, bool Loading, RequestUsage Usage, string? KeyName,
+    [property: System.Text.Json.Serialization.JsonIgnore] Guid? Key = null);
 
 internal sealed class IngressRequest(Guid id, DateTimeOffset arrived, DateTimeOffset queueUntil, InferenceAccess access,
     InferenceSource source, string alias, InferenceOperation operation, InferenceRequest? payload = null)
