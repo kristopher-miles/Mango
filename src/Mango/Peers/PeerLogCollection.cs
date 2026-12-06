@@ -8,6 +8,7 @@ namespace Mango.Peers;
 
 internal sealed partial class PeerNetwork
 {
+    private static readonly TimeSpan SourceTransferBudget = TimeSpan.FromSeconds(135);
     private readonly object logCollectionSync = new();
     private readonly SemaphoreSlim logTransferSlots = new(2);
     private CollectionJob? logJob;
@@ -195,7 +196,8 @@ internal sealed partial class PeerNetwork
             for (var i = 0; i < sources.Count; i++)
             {
                 var source = sources[i];
-                coverage[i] = await CollectSourceAsync(config, window, snapshot, source.Peer, coverage[i], token);
+                coverage[i] = await CollectSourceAsync(config, window, snapshot, source.Peer, coverage[i], token,
+                    SourceTransferBudget / sources.Count);
                 await Logs.SaveCollectionAsync(result, token);
             }
             if (coverage.Any(item => item.Coverage is LogCoverage.Unavailable or LogCoverage.Error))
@@ -251,21 +253,24 @@ internal sealed partial class PeerNetwork
         PeerNode collector, LogCollection? previous, LogCollection remote, CancellationToken cancellation)
     {
         var nodes = snapshot.Nodes;
-        var sources = remote.Sources.Where(source => source is not null && nodes.ContainsKey(source.Node))
-            .DistinctBy(source => source.Node).Select(source => source with
+        var offered = remote.Sources.Where(source => source is not null && nodes.ContainsKey(source.Node))
+            .DistinctBy(source => source.Node).ToArray();
+        var sources = offered.Select(source => source with
             {
-                Name = nodes[source.Node].Name, Watermark = PreviousWatermark(previous, source.Node)
+                Name = nodes[source.Node].Name, Watermark = PreviousWatermark(previous, source.Node),
+                Coverage = source.Coverage is LogCoverage.Received or LogCoverage.Off ? LogCoverage.Unavailable : source.Coverage
             }).ToArray();
         var copy = remote with { Sources = sources };
         await Logs.SaveCollectionAsync(copy, cancellation);
         for (var i = 0; i < sources.Length; i++)
         {
-            var source = sources[i];
+            var source = offered[i];
+            var budget = SourceTransferBudget / sources.Length;
             if (source.Node == config.Node)
-                sources[i] = await CollectSourceAsync(config, window, snapshot, null, source, cancellation);
-            else if (source.Coverage is LogCoverage.Received or LogCoverage.Off || remote.Sources.Any(item => item?.Node == source.Node && item.Watermark > 0))
+                sources[i] = await CollectSourceAsync(config, window, snapshot, null, sources[i], cancellation, budget);
+            else if (source.Coverage is LogCoverage.Received or LogCoverage.Off || source.Watermark > 0)
             {
-                var fetched = await CollectSourceAsync(config, window, snapshot, collector, source, cancellation);
+                var fetched = await CollectSourceAsync(config, window, snapshot, collector, sources[i], cancellation, budget);
                 sources[i] = fetched with { Coverage = fetched.Coverage == LogCoverage.Received ? source.Coverage : fetched.Coverage };
             }
             await Logs.SaveCollectionAsync(copy, cancellation);
@@ -274,8 +279,10 @@ internal sealed partial class PeerNetwork
     }
 
     private async Task<LogSource> CollectSourceAsync(LogConfiguration config, LogWindow window, PeerSnapshot snapshot,
-        PeerNode? peer, LogSource source, CancellationToken cancellation)
+        PeerNode? peer, LogSource source, CancellationToken cancellation, TimeSpan? budget = null)
     {
+        using var slice = budget is { } limit ? CallDeadline(cancellation, limit) : null;
+        var token = slice?.Token ?? cancellation;
         var after = source.Watermark;
         var coverage = LogCoverage.Received;
         var limited = source.Shortened;
@@ -284,10 +291,10 @@ internal sealed partial class PeerNetwork
         {
             while (Logs.Available(config.Epoch))
             {
-                cancellation.ThrowIfCancellationRequested();
+                token.ThrowIfCancellationRequested();
                 var request = new LogTransfer(config.Epoch, window.Day, config.Policy.TimeZone, source.Node, after);
-                var page = peer is null ? await Logs.ReadPageAsync(config.Epoch, window, source.Node, after, cancellation, rawOnly: true) :
-                    (await SendAsync<LogPage>(snapshot, peer, "logs/page", request, cancellation, refresh: true))?.Body;
+                var page = peer is null ? await Logs.ReadPageAsync(config.Epoch, window, source.Node, after, token, rawOnly: true) :
+                    (await SendAsync<LogPage>(snapshot, peer, "logs/page", request, token, refresh: true))?.Body;
                 if (page is null)
                 {
                     coverage = LogCoverage.Unavailable;
@@ -305,18 +312,22 @@ internal sealed partial class PeerNetwork
                 {
                     foreach (var entry in page.Entries)
                     {
-                        await CopyPayloadAsync(config, window, snapshot, peer, entry, response: false, cancellation);
-                        await CopyPayloadAsync(config, window, snapshot, peer, entry, response: true, cancellation);
+                        await CopyPayloadAsync(config, window, snapshot, peer, entry, response: false, token);
+                        await CopyPayloadAsync(config, window, snapshot, peer, entry, response: true, token);
                     }
-                    await Logs.ImportAsync(config.Epoch, source.Node, page.Entries, cancellation);
+                    await Logs.ImportAsync(config.Epoch, source.Node, page.Entries, token);
                 }
                 else
-                    await Logs.ImportAsync(config.Epoch, source.Node, page.Entries, cancellation, metadataOnly: true);
+                    await Logs.ImportAsync(config.Epoch, source.Node, page.Entries, token, metadataOnly: true);
                 after = page.Watermark;
                 if (!page.More)
                     break;
-                await Task.Delay(25, cancellation);
+                await Task.Delay(25, token);
             }
+        }
+        catch (OperationCanceledException) when (slice?.IsCancellationRequested == true && !cancellation.IsCancellationRequested)
+        {
+            coverage = LogCoverage.Error;
         }
         catch (Exception error) when (error is PeerFailure or IOException or UnauthorizedAccessException or JsonException)
         {
