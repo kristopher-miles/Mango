@@ -407,6 +407,7 @@ internal static class ResourceChecks
         var clock = new Clock();
         var calls = 0;
         var speedCalls = 0;
+        var probeCalls = 0;
         var loads = 0;
         var unloads = 0;
         var loaded = true;
@@ -430,7 +431,16 @@ internal static class ResourceChecks
         fixture.MapPost("/api/v1/models/load", () => { loads++; loaded = true; return Results.Ok(); });
         fixture.MapPost("/v1/chat/completions", async (HttpContext context) =>
         {
-            var (tokens, speed) = await PromptAsync(context);
+            using var body = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted);
+            var request = body.RootElement;
+            var tokens = request.GetProperty("messages")[0].GetProperty("content").GetString()!.Count(value => value == ' ') + 53;
+            if (!request.GetProperty("stream").GetBoolean())
+            {
+                Interlocked.Increment(ref probeCalls);
+                await context.Response.WriteAsJsonAsync(new { usage = new { prompt_tokens = tokens, completion_tokens = 1 } });
+                return;
+            }
+            var speed = request.GetProperty("max_tokens").GetInt32() == BenchmarkProtocol.SpeedOutput;
             if (speed && Interlocked.Increment(ref speedCalls) == 1)
             {
                 context.Response.StatusCode = 503;
@@ -479,8 +489,8 @@ internal static class ResourceChecks
             Check(resources.RouteTiming(model, Chat.Operation).GenerationTokensPerSecond > 20 && speedCalls == 2 &&
                 !Profile().GetProperty("speed").GetProperty("providerGenerationRate").GetBoolean(),
                 "idle retry labels stream estimates and excludes the stream footer");
-            Check(calls == 4 && loads == 0 && unloads == 0 && loaded && !Profile().GetProperty("complete").GetBoolean(),
-                "a warm sample preserves the running LM Studio configuration");
+            Check(calls == 4 && probeCalls == 2 && loads == 0 && unloads == 0 && loaded && !Profile().GetProperty("complete").GetBoolean(),
+                "provider usage calibrates all chat passes with a 53-token envelope while preserving the running configuration");
 
             await settings.UpdateAsync(value => value with { BenchmarkPolicy = BenchmarkPolicy.Never });
             loaded = false;

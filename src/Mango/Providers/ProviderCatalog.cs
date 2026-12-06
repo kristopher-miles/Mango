@@ -1005,7 +1005,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
     }
 
     internal async Task<BenchmarkResult> BenchmarkAsync(string id, Workload workload, string pass, string runtime,
-        CancellationToken cancellation)
+        CancellationToken cancellation, BenchmarkProtocol.ChatCalibration? calibration = null)
     {
         Deployment model;
         ProviderAdapter adapter;
@@ -1035,8 +1035,11 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         var log = BeginBenchmarkLog?.Invoke(id, workload, pass);
         try
         {
-            var result = await BenchmarkProtocol.RunAsync(model, adapter, workload, pass, () => submitted = true,
-                () => settled = true, linked.Token);
+            var result = await BenchmarkProtocol.RunAsync(model, adapter, workload, pass, () =>
+            {
+                submitted = true;
+                settled = false;
+            }, () => settled = true, linked.Token, calibration);
             log?.Invoke(result, null, null);
             return result;
         }

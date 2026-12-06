@@ -18,6 +18,12 @@ internal static class BenchmarkProtocol
     internal const string SpeedPass = "speed";
     internal const int SpeedContext = 256;
     internal const int SpeedOutput = 128;
+    internal const string LegacyContextFailure = "The provider did not confirm the intended benchmark context was processed.";
+
+    internal sealed class ChatCalibration
+    {
+        internal (int Low, int High)? Counts { get; set; }
+    }
 
     public static Workload SampleWorkload(InferenceOperation operation) => operation switch
     {
@@ -54,7 +60,7 @@ internal static class BenchmarkProtocol
     }
 
     public static async Task<BenchmarkResult> RunAsync(Deployment model, ProviderAdapter adapter, Workload workload,
-        string pass, Action submitted, Action settled, CancellationToken cancellation)
+        string pass, Action submitted, Action settled, CancellationToken cancellation, ChatCalibration? calibration = null)
     {
         var instance = model.Instance!;
         var operation = workload.Operation;
@@ -71,14 +77,14 @@ internal static class BenchmarkProtocol
         try
         {
             using HttpContent content = operation == InferenceOperation.Transcription ? Audio(instance.Id, workload)
-                : JsonContent.Create(await PayloadAsync(model, adapter, workload, pass, token));
+                : JsonContent.Create(await PayloadAsync(model, adapter, workload, pass, token, calibration, ProbeChatAsync));
             await adapter.ConfirmDeploymentAsync(operation, model.Model, instance, token);
             var started = Stopwatch.GetTimestamp();
             submitted();
             using var response = await adapter.ExecuteAsync(operation, content, token);
             if (!response.IsSuccessStatusCode)
                 settled();
-            await ProviderAdapter.RequireInferenceSuccessAsync(response, token);
+            await ProviderAdapter.RequireInferenceSuccessAsync(response, token, chat: operation == InferenceOperation.Chat);
             if (operation == InferenceOperation.Chat && response.Content.Headers.ContentType?.MediaType == "text/event-stream")
             {
                 using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(token));
@@ -154,9 +160,12 @@ internal static class BenchmarkProtocol
                 var reserved = operation == InferenceOperation.Embeddings ? 0 : operation == InferenceOperation.Chat ? Output : 128;
                 var target = workload.Units - reserved;
                 var rows = operation == InferenceOperation.Embeddings ? workload.Items : 1;
-                if (target > 0 && (promptTokens is null || promptTokens > rows * target ||
-                    promptTokens < rows * Math.Max(1, target - Math.Max(16, target / 20))))
-                    throw new ProviderFailure(502, "The provider did not confirm the intended benchmark context was processed.");
+                var minimum = rows * Math.Max(1, target - Math.Max(16, target / 20));
+                var maximum = rows * target;
+                if (target > 0 && (promptTokens is null || promptTokens > maximum || promptTokens < minimum))
+                    throw new ProviderFailure(502, promptTokens is null
+                        ? $"The provider did not report benchmark input usage. Expected {minimum}–{maximum} tokens."
+                        : $"The provider processed {promptTokens} benchmark input tokens. Expected {minimum}–{maximum}.");
             }
             return new(elapsed, promptTokens, outputTokens, firstToken, promptMilliseconds,
                 tokensPerSecond is > 0 ? tokensPerSecond : outputTokens is > 1 && firstToken is { } first && lastToken is { } last &&
@@ -171,6 +180,32 @@ internal static class BenchmarkProtocol
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         {
             throw new ProviderFailure(504, "The local benchmark exceeded its time limit.");
+        }
+
+        async Task<int?> ProbeChatAsync(JsonObject payload)
+        {
+            var probe = (JsonObject)payload.DeepClone();
+            probe["stream"] = false;
+            probe.Remove("stream_options");
+            probe["max_tokens"] = 1;
+            adapter.Prepare(InferenceOperation.Chat, probe);
+            await adapter.ConfirmDeploymentAsync(InferenceOperation.Chat, model.Model, instance, token);
+            using var content = JsonContent.Create(probe);
+            submitted();
+            using var response = await adapter.ExecuteAsync(InferenceOperation.Chat, content, token);
+            if (!response.IsSuccessStatusCode)
+                settled();
+            if ((int)response.StatusCode is 400 or 404 or 405 or 415 or 422 or 501)
+                return null;
+            await ProviderAdapter.RequireInferenceSuccessAsync(response, token, chat: true);
+            var data = await ProviderAdapter.ReadBoundedAsync(response.Content, ProviderLimits.MaxControlBytes, token);
+            settled();
+            try
+            {
+                using var document = JsonDocument.Parse(data);
+                return ReadMetrics(document.RootElement, default).Item1;
+            }
+            catch (JsonException) { return null; }
         }
     }
 
@@ -213,7 +248,7 @@ internal static class BenchmarkProtocol
         && double.IsFinite(number) && number >= 0 ? number : null;
 
     private static async Task<JsonObject> PayloadAsync(Deployment model, ProviderAdapter adapter, Workload workload,
-        string pass, CancellationToken cancellation)
+        string pass, CancellationToken cancellation, ChatCalibration? calibration, Func<JsonObject, Task<int?>> probeChat)
     {
         var operation = workload.Operation;
         var id = model.Instance!.Id;
@@ -235,19 +270,24 @@ internal static class BenchmarkProtocol
                 }
                 if (workload.Items != 1)
                     payload["n"] = workload.Items;
-                var input = await FitAsync((int)workload.Units - Output, prefix, async text =>
+                var target = (int)workload.Units - Output;
+                var input = await FitAsync(target, prefix, async text =>
                 {
                     message["content"] = text;
                     return await adapter.CountChatAsync(payload, cancellation);
                 }, cancellation);
-                message["content"] = input;
+                message["content"] = input ?? await CalibratedChatPromptAsync(target, prefix, calibration, repeats =>
+                {
+                    message["content"] = prefix + Repeat(repeats);
+                    return probeChat(payload);
+                });
                 break;
             }
             case InferenceOperation.Embeddings:
             {
                 var input = pass == SpeedPass ? "A green tree grows beside a quiet river."
                     : await FitAsync((int)workload.Units, prefix, text => adapter.CountEmbeddingAsync(
-                        JsonValue.Create(text)!, id, cancellation), cancellation);
+                        JsonValue.Create(text)!, id, cancellation), cancellation) ?? GuessPrompt((int)workload.Units, prefix);
                 payload["input"] = new JsonArray(Enumerable.Range(0, workload.Items)
                     .Select(_ => (JsonNode?)JsonValue.Create(input)).ToArray());
                 break;
@@ -274,7 +314,26 @@ internal static class BenchmarkProtocol
         return payload;
     }
 
-    private static async Task<string> FitAsync(int target, string prefix, Func<string, Task<int?>> count, CancellationToken cancellation)
+    private static async Task<string> CalibratedChatPromptAsync(int target, string prefix, ChatCalibration? calibration,
+        Func<int, Task<int?>> measure)
+    {
+        const int shortProbe = 16;
+        const int longProbe = 64;
+        if (calibration?.Counts is not { } counts)
+        {
+            if (await measure(shortProbe) is not { } low || await measure(longProbe) is not { } high || high <= low)
+                return GuessPrompt(target, prefix);
+            counts = (low, high);
+            if (calibration is not null)
+                calibration.Counts = counts;
+        }
+        var repeats = shortProbe + (target - 2d - counts.Low) * (longProbe - shortProbe) / (counts.High - counts.Low);
+        return prefix + Repeat((int)Math.Clamp(repeats, 1, ProviderLimits.MaxContext * 2d));
+    }
+
+    private static string GuessPrompt(int target, string prefix) => prefix + Repeat(Math.Max(1, target - 12));
+
+    private static async Task<string?> FitAsync(int target, string prefix, Func<string, Task<int?>> count, CancellationToken cancellation)
     {
         if (target < 16)
             throw new ProviderFailure(409, "The context is too small for the synthetic prompt and reserved output.");
@@ -288,7 +347,7 @@ internal static class BenchmarkProtocol
             var prompt = prefix + Repeat(middle);
             var measured = await count(prompt);
             if (measured is null)
-                return prefix + Repeat(Math.Max(1, target - 12));
+                return null;
             if (measured <= target)
             {
                 best = prompt;

@@ -455,6 +455,9 @@ internal sealed partial class ResourceProtection
         if (profile?.Speed is { ProviderGenerationRate: false, TokensPerSecond: > 0 } speed &&
             BenchmarkProtocol.StreamLooksBuffered(speed.FirstToken, speed.Elapsed))
             profile = profile with { Speed = speed with { TokensPerSecond = null, Error = MissingGenerationRate } };
+        if (profile?.Error == "The request does not fit current RAM or per-device VRAM reserves." ||
+            profile is { Operation: InferenceOperation.Chat, Error: BenchmarkProtocol.LegacyContextFailure })
+            profile = profile with { Error = null };
         return profile is { Error: MissingColdAllowance } &&
             profile.Measurements.Any(pass => pass.Pass == "cold" && pass.ObservedIncrement is not null)
             ? profile with { Error = null } : profile;
@@ -734,13 +737,14 @@ internal sealed partial class ResourceProtection
                 return;
             }
             var plan = BenchmarkProtocol.Plan(model, target.Operation, target.Budget!.Workload);
+            var calibration = new BenchmarkProtocol.ChatCalibration();
             foreach (var (name, workload) in plan)
             {
                 cancellation.ThrowIfCancellationRequested();
                 if (profile.Measurements.Any(item => item.Pass == name))
                     continue;
                 BeginMeasurement(name, model.EndpointId);
-                var result = await providers.BenchmarkAsync(model.Id, workload, name, instance.ResourceFingerprint, cancellation);
+                var result = await providers.BenchmarkAsync(model.Id, workload, name, instance.ResourceFingerprint, cancellation, calibration);
                 var pass = EndMeasurement(workload, name, result.Elapsed) with
                 {
                     LoadIdentity = LoadIdentity(model), PromptTokens = result.PromptTokens, OutputTokens = result.OutputTokens, FirstToken = result.FirstToken,
