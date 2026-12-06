@@ -1,62 +1,6 @@
 "use strict";
 
 (() => {
-  const count = new Intl.NumberFormat();
-  const time = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
-  const states = ["running", "loading", "waiting", "completed"];
-  const known = value => Number.isFinite(value) && value >= 0;
-  const plural = (n, word) => `${count.format(n)} ${word}${n === 1 ? "" : "s"}`;
-
-  function sum(values) {
-    const numbers = values.filter(known);
-    return { value: numbers.length ? numbers.reduce((a, b) => a + b, 0) : null,
-      partial: numbers.length < values.length };
-  }
-  function valueText(metric, format = n => count.format(n)) {
-    return metric.value === null ? "—" : (metric.partial ? "≥ " : "") + format(metric.value);
-  }
-  function memory(bytes) {
-    const gib = bytes >= 2 ** 30;
-    return (bytes / (gib ? 2 ** 30 : 2 ** 20)).toLocaleString(undefined, { maximumFractionDigits: 1 }) + (gib ? " GiB" : " MiB");
-  }
-  function totals(nodes) {
-    const contributors = nodes.filter(node => node.role !== "leech");
-    const devices = contributors.flatMap(node => node.vram?.length ? node.vram : [null]);
-    const models = new Map();
-    for (const node of nodes) for (const name of new Set(node.loadedModels || []))
-      models.set(name, (models.get(name) || 0) + 1);
-    return {
-      available: sum(nodes.map(node => node.role === "leech" ? 0 : node.availableSlots)),
-      slots: sum(nodes.map(node => node.role === "leech" ? 0 : node.servingSlots)),
-      headroom: sum(devices.map(gpu => gpu?.availableBytes)),
-      vram: sum(devices.map(gpu => gpu?.totalBytes)),
-      prompt: sum(nodes.map(node => node.promptTokensLast10Minutes)),
-      output: sum(nodes.map(node => node.outputTokensLast10Minutes)),
-      models, modelsUnknown: nodes.some(node => !Array.isArray(node.loadedModels))
-    };
-  }
-
-  function traffic(nodes, missing) {
-    const names = new Map([...missing, ...nodes].map(node => [node.id, node.name]));
-    const routes = new Map(), byNode = new Map(nodes.map(node => [node.id, []]));
-    for (const node of nodes) for (const request of node.requests || []) {
-      const origin = names.get(request.origin) || (!request.origin || /^0{8}-0{4}-0{4}-0{4}-0{12}$/.test(request.origin)
-        ? "Unknown ingress" : `Node ${request.origin.slice(0, 8)}`);
-      const key = request.origin + "/" + node.id;
-      if (!routes.has(key)) routes.set(key, { origin, destination: node.name, states: {}, active: 0, at: 0 });
-      const route = routes.get(key);
-      route.states[request.state] = (route.states[request.state] || 0) + 1;
-      if (request.state !== "completed") route.active++;
-      const at = Date.parse(request.at) || 0;
-      route.at = Math.max(route.at, at);
-      byNode.get(node.id).push({ request, peer: origin, incoming: true, at });
-      if (request.origin !== node.id) byNode.get(request.origin)?.push({ request, peer: node.name, incoming: false, at });
-    }
-    for (const rows of byNode.values()) rows.sort((a, b) =>
-      Number(a.request.state === "completed") - Number(b.request.state === "completed") || b.at - a.at);
-    return { routes: [...routes.values()].sort((a, b) => b.active - a.active || b.at - a.at), byNode };
-  }
-
   // Keep the old flight until its cancellation settles, including during rapid tab switches.
   function activityPoll({ visible, interval, read, receive, fail, schedule = setTimeout, cancel = clearTimeout }) {
     let timer, flight;
@@ -83,213 +27,307 @@
       } else if (!flight && timer == null) void update();
     };
   }
-  if (typeof module !== "undefined" && module.exports) {
-    module.exports = { totals, traffic, activityPoll };
-    return;
-  }
-
+  if (typeof module !== "undefined" && module.exports) { module.exports = { activityPoll }; return; }
+  const { NetworkHistory, points, finite } = MangoNetworkHistory;
+  const history = new NetworkHistory();
   const ui = id => document.getElementById("activity-" + id);
-  const cards = new Map();
-  let latest, layout = "composite", signature, away = false, refreshError = "";
-  const buttonGroup = document.querySelectorAll("[data-activity-layout]");
+  const fullTime = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit", second: "2-digit" });
+  const axisTime = new Intl.DateTimeFormat(undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
+  const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+  const compact = new Intl.NumberFormat(undefined, { notation: "compact", maximumFractionDigits: 1 });
+  const info = {
+    running: ["Running", "--green"], waiting: ["Queued", "--gpu"], available: ["Available", "--green"], slots: ["Total", "--ram"],
+    prompt: ["Prompt", "--vram"], output: ["Output", "--gpu"], completions: ["Completions", "--ram"],
+    cpu: ["CPU", "--cpu"], gpu: ["GPU engine", "--gpu"], ram: ["RAM", "--ram"], used: ["Used", "--vram"], headroom: ["Headroom", "--gpu"]
+  };
+  const charts = [
+    { title: "Request load", unit: "requests", keys: ["running", "waiting"], steps: true },
+    { title: "Serving capacity", unit: "slots", keys: ["available", "slots"], steps: true },
+    { title: "Token throughput", unit: "tokens/s", keys: ["prompt", "output"] }
+  ];
+  let latest, layout = "composite", held = null, away = false, error = "", redraw, windowFrames, from, end, inspected;
 
-  function metric(label, value, caption, icon, ratio, tone) {
-    const cell = element("div", null, "activity-metric " + tone);
-    const name = element("div", null, "activity-metric-label");
-    name.append(glyph(icon), element("span", label));
-    cell.append(name, element("strong", value), element("small", caption));
-    if (ratio != null && Number.isFinite(ratio)) cell.append(meter(ratio));
-    return cell;
+  function svg(tag, attrs, content) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [key, value] of Object.entries(attrs || {})) node.setAttribute(key, value);
+    if (content != null) node.textContent = content;
+    return node;
   }
-  function meter(ratio) {
-    const bar = element("meter");
-    bar.min = 0; bar.max = 1; bar.value = ratio;
-    bar.setAttribute("aria-hidden", "true");
-    return bar;
+  function valueText(point) {
+    return finite(point?.value) ? (point.partial ? "≥ " : "") + number.format(point.value) : "—";
   }
-  function ratio(n, d) {
-    return n.partial || d.partial || n.value === null || !d.value ? null : n.value / d.value;
+  function ceiling(n) {
+    if (!(n > 0)) return 1;
+    const unit = 10 ** Math.floor(Math.log10(n));
+    return ([1, 2, 5, 10].find(x => x >= n / unit) || 10) * unit;
   }
-  function modelList(parent, names, unknown = false) {
-    const items = [...names].sort(([a], [b]) => a.localeCompare(b)).map(([name, amount]) => {
-      const chip = element("span", name, "activity-model");
-      if (amount > 1) chip.append(element("small", plural(amount, "node")));
-      return chip;
-    });
-    if (unknown) items.push(element("span", items.length ? "Other models unreported" : "Unreported", "muted"));
-    else if (!items.length) items.push(element("span", "None loaded", "muted"));
-    parent.replaceChildren(...items);
+  function lastValue(series) {
+    return series.findLast(p => p.frameAt <= inspected.at);
   }
-  function renderCapacity(snapshot, nodes) {
-    const t = totals(nodes);
-    const slotCaption = nodes.every(node => node.role === "leech") ? "No contributing nodes" : "Available / total";
-    const first = ui("first-class");
-    first.textContent = known(snapshot.openFirstClassNodes) && known(snapshot.firstClassNodes)
-      ? `${snapshot.openFirstClassNodes} of ${snapshot.firstClassNodes} first-class nodes open` : "";
-    first.title = `Accepting nodes with an eligible text or image model rated ${snapshot.minimumRating ?? "—"}/5 or higher. Open nodes have no running requests and no service in the last five minutes.`;
-    ui("metrics").replaceChildren(
-      metric("Serving slots", `${valueText(t.available)} / ${valueText(t.slots)}`, slotCaption, "provider", ratio(t.available, t.slots), "slots"),
-      metric("VRAM headroom", valueText(t.headroom, memory), t.headroom.value === null ? "No device reading" :
-        (t.headroom.partial ? "Known devices · after reserves" : "After reserves"), "loaded", ratio(t.headroom, t.vram), "vram"),
-      metric("Prompt tokens", valueText(t.prompt), "Reported · last 10 min", "token-in", null, "prompt"),
-      metric("Output tokens", valueText(t.output), "Reported · last 10 min", "token-out", null, "output"));
-    modelList(ui("models"), t.models, t.modelsUnknown);
+  function scaleFor(series) {
+    let max = 0;
+    for (const line of series) for (const p of line) if (finite(p.value)) max = Math.max(max, p.value);
+    return ceiling(max);
+  }
+  function domain() {
+    end = history.frames.at(-1).at;
+    from = Math.max(history.frames[0].at, end - Number(ui("window").value) * 1000);
+    windowFrames = history.frames.filter(s => s.at >= from);
+    if (end === from) from -= 5000;
+    if (held != null && !windowFrames.some(s => s.at === held)) held = windowFrames[0].at;
+    inspected = held == null ? windowFrames.at(-1) : windowFrames.find(s => s.at === held);
   }
 
-  function renderFlow(routes, unknown) {
-    const flow = ui("flow");
-    flow.previousElementSibling.hidden = !routes.length;
-    if (!routes.length) {
-      flow.replaceChildren(element("p", unknown ? "Request flow is unreported." : "No request traffic reported in the last 10 minutes.", "activity-empty"));
-      return;
+  function plot(def, series, width, height, tiny, max) {
+    width = Math.max(tiny ? 60 : 150, width);
+    const left = tiny ? 2 : 35, right = width - (tiny ? 3 : 8);
+    const top = tiny ? 4 : 6, bottom = height - (tiny ? 4 : 18);
+    const x = at => left + (at - from) / (end - from) * (right - left);
+    const y = value => bottom - (bottom - top) * Math.min(1, value / max);
+    const graph = svg("svg", { viewBox: `0 0 ${width} ${height}`, class: "monitor-plot", role: "img",
+      "aria-label": def.title + " over time, " + def.unit + ". " + def.keys.map((k,i) => info[k][0] + " " + valueText(lastValue(series[i]))).join(", ") });
+    graph.append(svg("title", {}, def.title + " · " + def.unit));
+    const ticks = tiny || max === 1 && def.steps ? [0, max] : [0, def.steps ? Math.floor(max / 2) : max / 2, max];
+    for (const value of ticks) {
+      const cy = y(value);
+      graph.append(svg("line", { x1:left, x2:right, y1:cy, y2:cy, class:"monitor-gridline" }));
+      if (!tiny) graph.append(svg("text", { x:left - 6, y:Math.min(bottom + 3, Math.max(9, cy + 3)), "text-anchor":"end" }, compact.format(value)));
     }
-    flow.replaceChildren(...routes.map(route => {
-      const row = element("div", null, "activity-lane");
-      const source = element("span", route.origin, "activity-endpoint");
-      source.prepend(glyph("network"));
-      const destination = element("span", route.destination, "activity-endpoint");
-      destination.prepend(glyph("provider"));
-      const line = element("span", null, "activity-connector");
-      line.dataset.active = String(route.active > 0);
-      const labels = states.filter(s => route.states[s]).map(s => `${route.states[s]} ${s}`).join(" · ");
-      line.append(element("span", labels));
-      row.append(source, element("span", " to ", "sr-only"), line, destination);
+    if (!tiny) for (const [fraction, anchor] of [[0, "start"], [.5, "middle"], [1, "end"]]) {
+      const cx = left + (right-left) * fraction;
+      graph.append(svg("line", { x1:cx, x2:cx, y1:top, y2:bottom, class:"monitor-gridline vertical" }));
+      graph.append(svg("text", { x:cx, y:height-2, "text-anchor":anchor }, axisTime.format(from+(end-from)*fraction)));
+    }
+    if (held != null) graph.append(svg("line", { x1:x(inspected.at), x2:x(inspected.at), y1:top, y2:bottom, class:"monitor-crosshair" }));
+    def.keys.forEach((key, i) => {
+      const tone = `var(${info[key][1]})`;
+      let segment = [], priorPartial, endpoint;
+      const flush = () => {
+        if (!segment.length) return;
+        const first = segment[0], last = segment.at(-1);
+        let d = "M" + first.join(",");
+        for (const [px, py] of segment.slice(1)) d += def.steps ? " H"+px+" V"+py : " L"+px+","+py;
+        if (!i && segment.length > 1)
+          graph.append(svg("path", {d:d+" V"+bottom+" H"+first[0]+" Z", fill:tone, opacity:".075"}));
+        graph.append(svg("path", {d, fill:"none", stroke:tone, "stroke-width":tiny ? 1.6 : 2,
+          "stroke-dasharray":priorPartial ? "2 3" : i === 1 ? "6 3" : i === 2 ? "8 3 2 3" : "none", "stroke-linejoin":"round", "data-series":key}));
+        if (segment.length === 1) graph.append(svg("circle", {cx:last[0],cy:last[1],r:tiny ? 1.8 : 2.5,fill:tone}));
+        segment = [];
+      };
+      for (const p of series[i]) {
+        if (p.gap || p.partial !== priorPartial || !finite(p.value)) flush();
+        if (!finite(p.value) || p.at < from || p.at > end) continue;
+        const pt = [+x(p.at).toFixed(1), +y(p.value).toFixed(1)];
+        segment.push(pt); priorPartial = p.partial;
+        if (p.frameAt <= inspected.at) endpoint = pt;
+      }
+      flush();
+      if (endpoint && finite(lastValue(series[i])?.value))
+        graph.append(svg("circle", {cx:endpoint[0],cy:endpoint[1],r:tiny ? 2 : 3,fill:tone,stroke:"var(--surface)","stroke-width":1}));
+    });
+    if (!tiny) graph.addEventListener("click", event => {
+      const box = graph.getBoundingClientRect();
+      const fraction = Math.max(0, Math.min(1, ((event.clientX-box.left)/box.width*width-left)/(right-left)));
+      const target = from + (end-from)*fraction;
+      held = windowFrames.reduce((closest, s) => Math.abs(s.at-target) < Math.abs(closest.at-target) ? s : closest).at;
+      render();
+    });
+    return graph;
+  }
+
+  function chart(parent, def, id, { device, max, small = false } = {}) {
+    const series = def.keys.map(key => points(windowFrames,id,key,device));
+    const section = element("section",null,"monitor-chart" + (small ? " small" : ""));
+    const head = element("div",null,"monitor-chart-head"), name = element("h3",def.title);
+    name.append(element("small",def.unit));
+    const legend = element("div",null,"monitor-legend");
+    def.keys.forEach((key,i) => {
+      const item = element("span",null,"monitor-key");
+      const swatch = element("i"); swatch.style.setProperty("--series",`var(${info[key][1]})`);
+      item.append(swatch,element("span",info[key][0]),element("b",valueText(lastValue(series[i]))));
+      legend.append(item);
+    });
+    head.append(name,legend);
+    section.append(head);
+    parent.append(section);
+    const height = small ? Math.round(Math.max(46, Math.min(100, section.clientWidth * .17))) : 86;
+    const graph = plot(def,series,section.clientWidth,height,false,max || scaleFor(series));
+    section.append(graph);
+  }
+  function options(select, entries, fallback) {
+    const key = JSON.stringify(entries);
+    if (select.dataset.choices === key) return;
+    const current = select.value;
+    select.replaceChildren(...entries.map(([value,label]) => new Option(label,value)));
+    select.value = entries.some(([v])=>v===current) ? current : fallback;
+    select.dataset.choices = key;
+  }
+  function renderHeader() {
+    const {nodes, missing} = latest;
+    setText(ui("coverage"), `${nodes.length} / ${nodes.length+missing.length} nodes reporting`);
+    ui("coverage").dataset.partial = String(!!error || !!missing.length);
+    const notice = [error,missing.length && "Missing reports · " + missing.map(n=>n.name||n.id).join(", "),
+      nodes.some(n=>n.historyTruncated) && "Recent request history is incomplete."].filter(Boolean).join("   ");
+    setText(ui("notice"),notice); ui("notice").hidden = !notice;
+    const slider = ui("cursor");
+    slider.max = windowFrames.length-1; slider.value = windowFrames.indexOf(inspected); slider.disabled = windowFrames.length < 2;
+    slider.setAttribute("aria-valuetext",fullTime.format(inspected.at));
+    setText(ui("time"),fullTime.format(inspected.at)); ui("time").dateTime = new Date(inspected.at).toISOString();
+    ui("live").setAttribute("aria-pressed",String(held==null));
+    ui("composite").hidden = layout!=="composite"; ui("split").hidden = layout!=="split";
+  }
+
+  function sortedNodes() {
+    return [...latest.nodes].sort((a,b)=>Number(a.role==="leech")-Number(b.role==="leech") || (a.name||a.id).localeCompare(b.name||b.id));
+  }
+  function compareCards(nodes) {
+    const grid = ui("comparison"), metric = ui("compare-metric").value;
+    const series = nodes.map(n => points(windowFrames,n.id,metric));
+    const max = scaleFor(series), focused = document.activeElement?.dataset?.node;
+    const selected = ui("scope").value, buttons = nodes.map((node,i) => {
+      const button = element("button",null,"monitor-preview");
+      button.type="button"; button.dataset.node=node.id; button.setAttribute("aria-pressed",String(selected===node.id));
+      button.setAttribute("aria-label",`Inspect ${node.name} on the serving timeline`);
+      button.append(element("strong",node.name||node.id),element("span",node.role==="leech" ? "Leech" : node.accepting ? "Accepting" : "Paused"),element("b",valueText(lastValue(series[i]))));
+      button.addEventListener("click",()=>{ ui("scope").value=node.id; ui("resource-node").value=node.id; render(); });
+      return button;
+    });
+    grid.replaceChildren(...buttons);
+    const def = { title: ui("compare-metric").selectedOptions[0].text, unit: ui("compare-metric").selectedOptions[0].text, keys:[metric], steps:["running","waiting","available"].includes(metric) };
+    buttons.forEach((button,i)=>button.append(plot(def,[series[i]],button.clientWidth-20,35,true,max)));
+    if (focused) buttons.find(b=>b.dataset.node===focused)?.focus({preventScroll:true});
+    if (!buttons.length) grid.append(element("p","No nodes reported.","monitor-note"));
+  }
+
+  function renderResources(nodes) {
+    const select = ui("resource-node");
+    options(select,[...nodes.map(n=>[n.id,n.name||n.id]),...latest.missing.map(n=>[n.id,(n.name||n.id)+" · missing"])],nodes[0]?.id||latest.missing[0]?.id||"");
+    const id=select.value;
+    const body = ui("resources"), memory = ui("memory"), devices = ui("device");
+    body.replaceChildren(); memory.replaceChildren();
+    if (!id) { devices.disabled=true; options(devices,[],""); return; }
+    chart(body,{title:"Host utilization",unit:"%",keys:["cpu","gpu","ram"]},id,{max:100});
+    const gpus = new Map();
+    for (const frame of history.frames) for (const [key,gpu] of frame.nodes.get(id)?.devices || []) gpus.set(key,gpu);
+    const entries = [...gpus].map(([id,gpu]) => {
+      const duplicate = [...gpus.values()].filter(g=>g.name===gpu.name).length>1;
+      return [id,(gpu.name||"GPU") + (duplicate ? " · "+id : "")];
+    });
+    options(devices,entries,entries[0]?.[0]||""); devices.disabled = !entries.length;
+    if (!entries.length) {memory.append(element("p","No identified GPU reading from this node.","monitor-note"));return;}
+    const gpu = gpus.get(devices.value);
+    chart(memory,{title:"Device memory",unit:"GiB",keys:["used","headroom"]},id,{device:devices.value,max:gpu?.total>0 ? gpu.total / 2**30 : undefined});
+    if (gpu?.total>0) memory.append(element("p",number.format(gpu.total/2**30)+" GiB on this device · headroom after reserves","monitor-note"));
+  }
+
+  function requestRows(nodes) {
+    const names = new Map([...latest.missing,...nodes].map(n=>[n.id,n.name||n.id]));
+    return nodes.flatMap(node=>(node.requests||[]).map(request=>({node,request,origin:names.get(request.origin) || "Unknown ingress"})))
+      .sort((a,b)=>Number(a.request.state==="completed")-Number(b.request.state==="completed") || Date.parse(b.request.at)-Date.parse(a.request.at));
+  }
+  function renderPaths(nodes,scope,rows) {
+    const relevant=rows.filter(r=>!scope || r.node.id===scope || r.request.origin===scope);
+    const paths=ui("paths"), models=ui("models");
+    const active=relevant.filter(r=>r.request.state!=="completed").length;
+    setText(ui("path-count"),active+" active · "+relevant.length+" reported");
+    paths.replaceChildren(...relevant.slice(0,32).map(({node,request,origin})=>{
+      const row=element("div",null,"monitor-route"), route=element("div",null,"monitor-route-name");
+      route.append(element("strong",origin),element("span","→","monitor-direction"),element("strong",node.name||node.id));
+      const state=element("small",request.state||"unknown","monitor-state"); state.dataset.state=request.state;
+      row.append(route,state,element("span",request.model||"Unknown model","monitor-route-model"));
+      if(Number.isFinite(Date.parse(request.at)))row.append(element("time",fullTime.format(new Date(request.at))));
       return row;
     }));
+    if(!relevant.length)paths.append(element("p","No recent request paths reported.","monitor-note"));
+    if(relevant.length>32)paths.append(element("p","Showing the first 32 reported paths.","monitor-note"));
+    const visible=scope ? nodes.filter(n=>n.id===scope) : nodes;
+    models.replaceChildren(...visible.filter(n=>n.loadedModels?.length).map(n=>{
+      const line=element("div");line.append(element("strong",n.name||n.id),element("span",n.loadedModels.join(" · ")));return line;
+    }));
+    if(!models.childElementCount)models.append(element("p",visible.some(n=>!Array.isArray(n.loadedModels)) ? "Loaded models unreported." : "No loaded models reported.","monitor-note"));
   }
 
-  function requestLine({ request, peer, incoming }) {
-    const row = element("li", null, "activity-request");
-    row.dataset.state = request.state;
-    const direction = incoming ? "From" : "To";
-    row.append(element("strong", request.model || "Unknown model"),
-      element("span", request.state, "activity-request-state"), element("small", `${direction} ${peer}`));
-    return row;
-  }
-  function renderCard(node, rows, split) {
-    const parts = [];
-    const heading = element("div", null, "activity-card-heading");
-    const name = element("h3", node.name || "Unnamed node");
-    const status = node.role === "leech" ? "Leech" : node.accepting == null ? "Unobserved" : node.accepting ? "Accepting" : "Paused";
-    const badge = element("span", status, "activity-state");
-    badge.dataset.state = status.toLowerCase();
-    heading.append(name, badge);
-    parts.push(heading);
-    if (node.pauseReason) parts.push(element("p", node.pauseReason, "activity-reason"));
-    const t = totals([node]);
-    const stats = element("dl", null, "activity-card-stats");
-    function stat(title, value, fraction) {
-      const pair = element("div");
-      pair.append(element("dt", title), element("dd", value));
-      if (fraction != null) pair.lastChild.append(meter(fraction));
-      stats.append(pair);
-    }
-    if (node.role !== "leech") {
-      stat("Open / total slots", valueText(t.available) + " / " + valueText(t.slots), ratio(t.available, t.slots));
-      stat("VRAM headroom", valueText(t.headroom, memory), ratio(t.headroom, t.vram));
-    }
-    if (split) {
-      stat("Prompt · 10 min", valueText(t.prompt));
-      stat("Output · 10 min", valueText(t.output));
-    }
-    if (stats.childElementCount) parts.push(stats);
-    if (split || node.loadedModels?.length) {
-      const models = element("div", null, "activity-models");
-      modelList(models, t.models, t.modelsUnknown);
-      parts.push(element("h4", "Loaded models"), models);
-    }
-    const counts = [known(node.running) && node.running + " running", known(node.waiting) && node.waiting + " waiting"].filter(Boolean);
-    parts.push(element("h4", node.role === "leech" ? "Routed requests" : counts.length ? counts.join(" · ") : "Requests"));
-    if (rows.length) {
-      const lines = element("ul", null, "activity-request-list");
-      lines.append(...(split ? rows : rows.slice(0, 3)).map(requestLine));
-      parts.push(lines);
-      if (!split && rows.length > 3) parts.push(element("small", `+${count.format(rows.length - 3)} more`, "muted"));
-    } else parts.push(element("p", Array.isArray(node.requests) ? "No recent requests" : "Requests unreported", "activity-empty"));
-    return parts;
-  }
-
-  function renderCards(nodes, byNode, split) {
-    const grid = ui("cards");
-    grid.classList.toggle("split", split);
-    const visible = split ? nodes.filter(node => node.role !== "leech") : nodes;
-    ui("nodes-title").textContent = split ? "Contributing nodes" : "Network nodes";
-    ui("nodes-count").textContent = plural(visible.length, "node");
-    const retained = new Set(visible.map(node => node.id));
-    for (const [id, card] of cards) if (!retained.has(id)) { card.remove(); cards.delete(id); }
-    if (!visible.length) {
-      grid.replaceChildren(element("p", split ? "No contributing nodes reported." : "No nodes reported.", "activity-empty"));
-      return;
-    }
-    if (!cards.size) grid.replaceChildren();
-    visible.forEach((node, i) => {
-      let card = cards.get(node.id);
-      if (!card) {
-        card = element("article", null, "activity-card");
-        cards.set(node.id, card);
-      }
-      if (card !== grid.children[i]) grid.insertBefore(card, grid.children[i] || null);
-      card.tabIndex = 0;
-      card.setAttribute("aria-label", node.name || "Unnamed node");
-      const position = card.scrollTop;
-      card.replaceChildren(...renderCard(node, byNode.get(node.id), split));
-      card.scrollTop = position;
+  function splitTiles(nodes, rows) {
+    const grid=ui("tiles"), contributors=nodes.filter(n=>n.role!=="leech");
+    const prevFocus=document.activeElement?.closest("article")?.dataset.node;
+    const scrolls=new Map([...grid.children].map(c=>[c.dataset.node,c.scrollTop]));
+    setText(ui("split-count"),contributors.length+" reporting");
+    grid.replaceChildren();
+    const scales=charts.map(def=>{
+      let max=0;
+      for(const n of contributors) for(const key of def.keys) max=Math.max(max,scaleFor([points(windowFrames,n.id,key)]));
+      return max;
     });
+    const tiles=contributors.map(node=>{
+      const tile=element("article",null,"monitor-tile");
+      tile.dataset.node=node.id; tile.tabIndex=0; tile.setAttribute("aria-label",node.name||node.id);
+      const header=element("header");
+      header.append(element("h3",node.name||node.id),element("small",node.accepting ? "Accepting" : "Paused","monitor-state"));
+      tile.append(header);
+      return tile;
+    });
+    grid.append(...tiles);
+    contributors.forEach((node,index)=>{
+      const tile=tiles[index];
+      charts.forEach((def,i)=>chart(tile,def,node.id,{small:true,max:scales[i]}));
+      tile.append(element("p","Models · "+(node.loadedModels?.join(" · ") || (node.loadedModels ? "None loaded" : "Unreported")),"monitor-tile-detail"));
+      const inbound=rows.find(r=>r.node.id===node.id);
+      if(inbound)tile.append(element("p",inbound.origin+" → "+(inbound.request.model||"Unknown model")+" · "+inbound.request.state,"monitor-tile-detail"));
+      if(node.pauseReason)tile.append(element("p",node.pauseReason,"monitor-note"));
+      tile.scrollTop=scrolls.get(node.id)||0;
+      if(prevFocus===node.id)tile.focus({preventScroll:true});
+    });
+    if(!contributors.length)grid.append(element("p","No contributing nodes reported.","monitor-note"));
   }
 
-  function render(snapshot, force = false) {
-    latest = snapshot;
-    const nodes = snapshot.nodes || [], missing = snapshot.missing || [];
-    const notices = [];
-    if (missing.length) notices.push("No report from " + missing.map(n => n.name || n.id).join(", ") + ". Totals cover reporting nodes.");
-    if (nodes.some(node => node.historyTruncated)) notices.push("Recent history is incomplete.");
-    if (refreshError) notices.unshift(refreshError);
-    showNotice(notices.join(" "));
-    const coverage = ui("coverage");
-    coverage.textContent = `${nodes.length} of ${plural(nodes.length + missing.length, "node")} reporting`;
-    coverage.dataset.live = String(!refreshError);
-    const stamp = ui("updated");
-    stamp.dateTime = snapshot.observedAt || "";
-    stamp.textContent = Number.isFinite(Date.parse(snapshot.observedAt)) ? "Updated " + time.format(new Date(snapshot.observedAt)) : "";
-    const key = JSON.stringify(snapshot, (key, value) => key === "observedAt" ? undefined : value);
-    if (!force && key === signature) return;
-    signature = key;
-    const split = layout === "split";
-    ui("composite").hidden = split;
-    ui("nodes").hidden = false;
-    const { routes, byNode } = traffic(nodes, missing);
-    if (!split) {
-      renderCapacity(snapshot, nodes);
-      renderFlow(routes, nodes.some(node => !Array.isArray(node.requests)));
-    }
-    renderCards(nodes, byNode, split);
+  function render() {
+    if(!latest || away || document.hidden || route.page!=="activity")return;
+    ui("board").hidden=false;
+    domain();renderHeader();
+    const nodes=sortedNodes(), rows=requestRows(nodes);
+    if(layout==="split"){splitTiles(nodes,rows);return;}
+    const scope=ui("scope");
+    options(scope,[["","Whole network"],...nodes.map(n=>[n.id,n.name||n.id]),...latest.missing.map(n=>[n.id,(n.name||n.id)+" · missing"])],"");
+    const trends=ui("trends"); trends.replaceChildren();
+    charts.forEach(def=>chart(trends,def,scope.value||null));
+    const foot = windowFrames.length===1 ? "First observation. Rates need two consecutive reports." :
+      windowFrames.length+" observations · "+axisTime.format(windowFrames[0].at)+"–"+axisTime.format(end);
+    setText(ui("sample-note"),foot+" · Token rates use completed requests. Dotted traces show partial totals.");
+    renderResources(nodes); compareCards(nodes); renderPaths(nodes,scope.value,rows);
   }
-  function showNotice(message) {
-    setText(ui("notice"), message);
-    ui("notice").hidden = !message;
-  }
-  for (const button of buttonGroup) button.addEventListener("click", () => {
-    layout = button.dataset.activityLayout;
-    for (const choice of buttonGroup) choice.setAttribute("aria-pressed", String(choice === button));
-    if (latest) render(latest, true);
+  function choice(id,handler=render){ui(id).addEventListener("change",handler);}
+  choice("scope",()=>{if(ui("scope").value)ui("resource-node").value=ui("scope").value;render();});
+  for(const id of ["resource-node","device","window","compare-metric"])choice(id);
+  ui("cursor").addEventListener("input",()=>{held=windowFrames[Number(ui("cursor").value)].at;render();});
+  ui("live").addEventListener("click",()=>{held=null;render();});
+  const layoutButtons=document.querySelectorAll("[data-activity-layout]");
+  ui("tiles").addEventListener("keydown", event => {
+    const tile = event.target.closest(".monitor-tile");
+    if (!tile || tile.scrollHeight <= tile.clientHeight || !["Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    tile.scrollTop = event.key === "Home" ? 0 : tile.scrollHeight;
   });
-  const sync = activityPoll({
-    visible: () => !away && !document.hidden && !localSessionEnded && route.page === "activity",
-    interval: () => view?.settings.activityRefreshSeconds ?? 5,
-    read: signal => api("network/activity", null, "GET", undefined, signal),
-    receive: snapshot => { refreshError = ""; render(snapshot); },
-    fail: error => {
-      refreshError = [error.message, latest && "Showing the last report."].filter(Boolean).join(" ");
-      if (latest) render(latest);
-      else {
-        ui("coverage").dataset.live = "false";
-        setText(ui("coverage"), "Refresh failed");
-        showNotice(refreshError);
-      }
-    }
+  for(const button of layoutButtons)button.addEventListener("click",()=>{
+    layout=button.dataset.activityLayout;
+    for(const b of layoutButtons)b.setAttribute("aria-pressed",String(b===button));
+    render();
   });
-  document.addEventListener("mango:route", sync);
-  document.addEventListener("visibilitychange", sync);
-  addEventListener("pagehide", () => { away = true; sync(); });
-  addEventListener("pageshow", () => { away = false; sync(); });
+  const interval=()=>view?.settings.activityRefreshSeconds??5;
+  const visible=()=>!away && !document.hidden && !localSessionEnded && route.page==="activity";
+  const sync=activityPoll({visible,interval,read:signal=>api("network/activity",null,"GET",undefined,signal),
+    receive:snapshot=>{if(history.add(snapshot,interval()))latest=snapshot;error="";render();},
+    fail:e=>{error=e.message+(latest ? " Showing the last report." : "");history.pause();
+      if(latest)render();else {ui("notice").hidden=false;setText(ui("notice"),error);setText(ui("coverage"),"Refresh failed");}}
+  });
+  function synchronize(){if(!visible())history.pause();sync();}
+  document.addEventListener("mango:route",synchronize);
+  document.addEventListener("visibilitychange",synchronize);
+  addEventListener("pagehide",()=>{away=true;synchronize();});
+  addEventListener("pageshow",()=>{away=false;synchronize();});
+  let previousWidth;
+  new ResizeObserver(([entry])=>{
+    if(entry.contentRect.width===previousWidth)return;
+    previousWidth=entry.contentRect.width;
+    cancelAnimationFrame(redraw); if(visible())redraw=requestAnimationFrame(render);
+  }).observe(document.querySelector(".network-activity"));
 })();

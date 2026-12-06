@@ -13,7 +13,10 @@ internal sealed record NodeActivity(Guid Id, string Name, LocalRole Role, bool A
     int ClientsLast10Minutes, string[] ModelsLast10Minutes, bool HistoryTruncated, DateTimeOffset? LastServedAt,
     int? FirstClassRating, string[] RecentModels, DeviceHeadroom[] Vram, bool? HasSpareVram,
     int Waiting, int Running, int ServingSlots, int AvailableSlots, string[] LoadedModels,
-    long? PromptTokensLast10Minutes, long? OutputTokensLast10Minutes, ActivityRequest[] Requests, string? PauseReason);
+    long? PromptTokensLast10Minutes, long? OutputTokensLast10Minutes, ActivityRequest[] Requests, string? PauseReason,
+    Guid? CounterEpoch = null, long? CompletedRequests = null, long? PromptTokensTotal = null, long? OutputTokensTotal = null,
+    long? PromptTokensUnreported = null, long? OutputTokensUnreported = null, DateTimeOffset? ResourceObservedAt = null,
+    double? CpuPercent = null, double? GpuPercent = null, long? RamUsedBytes = null, long? RamTotalBytes = null);
 
 internal sealed partial class PeerNetwork
 {
@@ -24,9 +27,12 @@ internal sealed partial class PeerNetwork
     private readonly SemaphoreSlim statisticsQueries = new(4);
     private DateTimeOffset? networkHistoryDroppedAt;
     private (LogEpoch Epoch, Task<(LogEntry[] Entries, bool Truncated)> Read)? statisticsArchive;
+    private ActivityCounters activityCounters = new(Guid.NewGuid());
 
     private sealed record NetworkService(Guid Request, Guid Origin, string Model, DateTimeOffset At,
         Guid? Key, string? Source, int? PromptTokens, int? OutputTokens);
+    private readonly record struct ActivityCounters(Guid Epoch, long Completed = 0, long Prompt = 0, long Output = 0,
+        long PromptUnreported = 0, long OutputUnreported = 0);
 
     // The caller holds routing and has already established that this attempt completed.
     private void RecordNetworkService(Guid origin, AttemptTicket ticket, InferenceRequest payload, InferenceAccess access,
@@ -38,17 +44,26 @@ internal sealed partial class PeerNetwork
         if (networkServices.Count >= NetworkHistoryLimit)
             networkHistoryDroppedAt = networkServices.Dequeue().At;
         var model = providers.View.Models.FirstOrDefault(item => item.Id == ticket.Deployment);
+        var prompt = result.Timing?.PromptTokens ?? payload.Usage.PromptTokens;
+        var output = result.Timing?.OutputTokens ?? payload.Usage.OutputTokens;
+        var generatesText = payload.Operation is InferenceOperation.Chat or InferenceOperation.SystemOne;
+        activityCounters = activityCounters with
+        {
+            Completed = activityCounters.Completed + 1,
+            Prompt = activityCounters.Prompt + (prompt ?? 0),
+            Output = activityCounters.Output + (output ?? 0),
+            PromptUnreported = activityCounters.PromptUnreported +
+                (prompt is null && (generatesText || payload.Operation == InferenceOperation.Embeddings) ? 1 : 0),
+            OutputUnreported = activityCounters.OutputUnreported + (output is null && generatesText ? 1 : 0)
+        };
         networkServices.Enqueue(new(ticket.Request, origin, ActivityModelName(model, payload.Alias), now, access.KeyId,
-            ticket.Source?.Address, result.Timing?.PromptTokens ?? payload.Usage.PromptTokens,
-            result.Timing?.OutputTokens ?? payload.Usage.OutputTokens));
+            ticket.Source?.Address, prompt, output));
     }
 
     internal async Task<NodeActivity> ReadNodeActivityAsync(bool detail, CancellationToken cancellation)
     {
         var snapshot = Snapshot;
         var local = snapshot.Self;
-        var now = clock.GetUtcNow();
-        var cutoff = now - NetworkHistoryWindow;
         var view = providers.View;
         var localModels = view.Models.ToDictionary(model => model.Id, StringComparer.Ordinal);
         var ratings = new ModelRatings(snapshot, localModels);
@@ -63,14 +78,20 @@ internal sealed partial class PeerNetwork
             .ThenBy(item => item.Name, StringComparer.Ordinal).Select(item => item.Name).Distinct(StringComparer.Ordinal).Take(3).ToArray();
         var currentWork = serving.Activity().Where(item => item.Finished is null).ToArray();
         var counts = serving.Counts;
+        DateTimeOffset now;
+        DateTimeOffset cutoff;
         NetworkService[] memory;
         bool truncated;
         int ingressWaiting;
+        ActivityCounters? counters;
         lock (routing)
         {
+            now = clock.GetUtcNow();
+            cutoff = now - NetworkHistoryWindow;
             memory = networkServices.ToArray();
             truncated = networkHistoryDroppedAt > cutoff;
             ingressWaiting = ingress.Values.Count(item => item.Attempts.Count == 0);
+            counters = detail ? activityCounters : null;
         }
 
         var log = Logs.Configuration;
@@ -80,6 +101,7 @@ internal sealed partial class PeerNetwork
         {
             memory = [];
             retained = [];
+            counters = null;
         }
         var history = memory.Concat(retained.Select(entry => new NetworkService(entry.Request ?? entry.Id,
                 entry.Ingress ?? Guid.Empty, ActivityModelName(localModels.GetValueOrDefault(entry.Deployment ?? ""), entry.Alias),
@@ -94,7 +116,8 @@ internal sealed partial class PeerNetwork
         var recentModels = recent.Select(item => item.Model)
             .Concat(active.Select(item => ActivityModelName(localModels.GetValueOrDefault(item.Deployment), item.Alias)))
             .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Take(ProviderLimits.MaxModels + 1).ToArray();
-        var vram = protection?.ActivityHeadroom() ?? [];
+        var resources = protection?.ActivitySample();
+        var vram = resources?.Vram ?? [];
         var slots = accepting ? eligible.Where(model => model.Instance is not null).Sum(model => Math.Clamp(model.Instance?.Slots ?? 1, 1, 128)) : 0;
         var availableSlots = accepting ? eligible.Where(model => model.Available).Sum(model => Math.Clamp(model.Instance?.Slots ?? 1, 1, 128)) : 0;
         var flows = detail ? currentWork.Select(item => new ActivityRequest(item.Request, item.Origin,
@@ -112,7 +135,10 @@ internal sealed partial class PeerNetwork
             detail ? view.Models.Where(model => model.Online && model.Instance is not null).Select(model => ActivityModelName(model))
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray() : [],
             TokenTotal(recent.Select(item => item.PromptTokens)), TokenTotal(recent.Select(item => item.OutputTokens)), flows,
-            accepting || role == LocalRole.Leech ? null : serving.Draining ? "Mango maintenance" : protection?.Status.Reason);
+            accepting || role == LocalRole.Leech ? null : serving.Draining ? "Mango maintenance" : protection?.Status.Reason,
+            counters?.Epoch, counters?.Completed, counters?.Prompt, counters?.Output, counters?.PromptUnreported, counters?.OutputUnreported,
+            detail ? resources?.At : null, detail ? resources?.CpuPercent : null, detail ? resources?.GpuPercent : null,
+            detail ? resources?.RamUsedBytes : null, detail ? resources?.RamTotalBytes : null);
     }
 
     private async Task<(LogEntry[] Entries, bool Truncated)> StatisticsArchiveAsync(LogConfiguration log, DateTimeOffset cutoff,
@@ -172,7 +198,9 @@ internal sealed partial class PeerNetwork
             Nodes = nodes.Select(node => new
             {
                 node.Id, node.Name, node.Role, node.Accepting, node.ObservedAt, node.ClientsLast10Minutes, node.ModelsLast10Minutes,
-                node.HistoryTruncated, node.Vram, node.HasSpareVram, node.ServingSlots, node.AvailableSlots,
+                node.HistoryTruncated, Vram = node.Vram.Select(device => new
+                    { device.Name, device.TotalBytes, device.UsedBytes, device.AvailableBytes }).ToArray(),
+                node.HasSpareVram, node.ServingSlots, node.AvailableSlots,
                 FirstClass = FirstClass(node, minimum), Open = OpenFirstClass(node, minimum),
                 RecentModels = FirstClass(node, minimum) ? node.RecentModels : []
             }).ToArray(), Missing = missing

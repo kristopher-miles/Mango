@@ -59,6 +59,7 @@ internal sealed partial class PeerNetwork
             recentServices.Clear();
             networkServices.Clear();
             networkHistoryDroppedAt = null;
+            activityCounters = new(Guid.NewGuid());
             recentIngress.Clear();
             ArmRoutingExpiry();
             foreach (var key in hostUse.Where(item => item.Value.Active == 0).Select(item => item.Key).ToArray())

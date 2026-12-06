@@ -8,7 +8,9 @@ internal enum AdmissionStatus { Admitted, Wait, Unavailable }
 internal enum ResourceWork { Load, Execute, Benchmark }
 
 internal sealed record DeviceMemory(string Id, string Name, bool Integrated, long? TotalBytes, long? UsedBytes);
-internal sealed record DeviceHeadroom(string Name, long? TotalBytes, long? UsedBytes, long? AvailableBytes);
+internal sealed record DeviceHeadroom(string Name, long? TotalBytes, long? UsedBytes, long? AvailableBytes, string? Id = null);
+internal sealed record ActivityResources(DateTimeOffset At, double? CpuPercent, double? GpuPercent,
+    long? RamUsedBytes, long? RamTotalBytes, DeviceHeadroom[] Vram);
 internal sealed record WorkerMemory(int[] Processes, long ResidentBytes, Dictionary<string, long>? DedicatedBytes,
     long? PeakResidentBytes, long? SharedGpuBytes = null);
 internal sealed record ResourceObservation(DateTimeOffset At, long TotalRam, long FreeRam, double? ExternalCpu,

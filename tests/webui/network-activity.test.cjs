@@ -1,36 +1,84 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { totals, traffic, activityPoll } = require("../../src/Mango/wwwroot/network-activity.js");
+const { activityPoll } = require("../../src/Mango/wwwroot/network-activity.js");
+const { NetworkHistory, points } = require("../../src/Mango/wwwroot/network-history.js");
+const time = seconds => new Date(1700000000000 + seconds * 1000).toISOString();
+function report(t, fields = {}) {
+  return { id: "a", name: "Alpha", observedAt: time(t), role: "contributor", running: 1, waiting: 2,
+    servingSlots: 8, availableSlots: 3, counterEpoch: "boot", completedRequests: t,
+    promptTokensTotal: t * 100, outputTokensTotal: t * 20, promptTokensUnreported: 0, outputTokensUnreported: 0, ...fields };
+}
+const add = (h,t,nodes,missing=[]) => h.add({ observedAt: time(t), nodes, missing }, 5);
+const values = (h,id,key,device) => points(h.frames,id,key,device).map(p=>p.value);
 
-test("network capacity sums effective contributor slots and distinguishes unknown, partial and zero readings", () => {
-  const leech = { role: "leech", availableSlots: 12, servingSlots: 12, vram: [{ availableBytes: 400 }] };
-  const node = { role: "contributor", availableSlots: 2, servingSlots: 3, vram: [{ availableBytes: 0, totalBytes: 100 }],
-    loadedModels: ["mango", "mango"], promptTokensLast10Minutes: 0, outputTokensLast10Minutes: null };
-  const result = totals([node, leech, { ...node, availableSlots: 0, loadedModels: ["mango"], vram: [] }]);
-  assert.deepEqual(result.available, { value: 2, partial: false });
-  assert.equal(result.slots.value, 6);
-  assert.deepEqual(result.headroom, { value: 0, partial: true });
-  assert.deepEqual(result.prompt, { value: 0, partial: true });
-  assert.equal(result.output.value, null);
-  assert.deepEqual([...result.models], [["mango", 2]]);
-  assert.equal(result.modelsUnknown, true);
-  assert.equal(totals([leech]).slots.value, 0);
-  assert.equal(totals([leech]).headroom.value, null);
-  assert.equal(totals([]).available.value, null);
+test("gauges use actual, distinct samples; fleet subtotals break when coverage changes", () => {
+  const h=new NetworkHistory(), leech={ id:"b", role:"leech", running:0, waiting:1, servingSlots:12, availableSlots:12 };
+  add(h,0,[report(0),report(0,leech)]);
+  assert.equal(add(h,0,[report(0)]),false);
+  add(h,5,[report(5)],[{id:"b"}]);
+  add(h,10,[report(10),report(10,leech)]);
+  assert.deepEqual(values(h,null,"slots"),[8,8,8]);
+  assert.deepEqual(values(h,null,"available"),[3,3,3]);
+  assert.deepEqual(values(h,null,"waiting"),[3,2,3]);
+  assert.deepEqual(values(h,"b","waiting"),[1,null,1]);
+  const fleet=points(h.frames,null,"waiting");
+  assert.deepEqual(fleet.map(p=>p.partial),[false,true,false]);
+  assert.ok(fleet[1].gap && fleet[2].gap);
+  assert.equal(h.frames[0].at, Date.parse(time(0)));
 });
 
-test("flows connect the actual ingress and owner, including a missing ingress and local service", () => {
-  const nodes = [{ id: "l", name: "Ingress", role: "leech" }, { id: "w", name: "Worker", requests: [
-    { origin: "l", state: "running" }, { origin: "l", state: "completed" }, { origin: "w", state: "waiting" },
-    { origin: "gone", state: "completed" }, { origin: null, state: "completed" }
-  ] }];
-  const { routes, byNode } = traffic(nodes, [{ id: "gone", name: "Away" }]);
-  assert.equal(routes.length, 4);
-  assert.deepEqual(routes[0], { origin: "Ingress", destination: "Worker", states: { running: 1, completed: 1 }, active: 1, at: 0 });
-  assert.equal(routes.at(-1).origin, "Unknown ingress");
-  assert.equal(routes[2].origin, "Away");
-  assert.deepEqual(byNode.get("l").map(x => x.incoming), [false, false]);
-  assert.equal(byNode.get("w").length, 5);
+test("throughput uses comparable completion counters and reports partial or missing measurements", () => {
+  const h=new NetworkHistory();
+  add(h,0,[report(0)]);
+  add(h,5,[report(5)]);
+  add(h,10,[report(10,{promptTokensUnreported:1,outputTokensUnreported:1,outputTokensTotal:100})]);
+  add(h,15,[report(15,{counterEpoch:"restart"})]);
+  add(h,20,[report(20,{counterEpoch:"restart",outputTokensTotal:10})]);
+  assert.deepEqual(values(h,"a","prompt"),[null,100,100,null,100]);
+  assert.deepEqual(values(h,"a","output"),[null,20,null,null,null]);
+  assert.equal(points(h.frames,"a","prompt")[2].partial,true);
+  assert.deepEqual(values(h,"a","completions"),[null,60,60,null,60]);
+  const old=new NetworkHistory();
+  add(old,0,[report(0,{counterEpoch:undefined,outputTokensLast10Minutes:5000})]);
+  add(old,5,[report(5,{counterEpoch:undefined,outputTokensLast10Minutes:5500})]);
+  assert.deepEqual(values(old,"a","output"),[null,null]);
+});
+
+test("counter intervals never cross a hidden page, delayed poll, missing report or repeated peer timestamp", () => {
+  const h=new NetworkHistory();
+  add(h,0,[report(0)]); h.pause(); add(h,5,[report(5)]);
+  add(h,10,[report(10)]); add(h,45,[report(45)]);
+  add(h,50,[],[{id:"a"}]); add(h,55,[report(55)]);
+  add(h,60,[report(55)]); add(h,65,[report(65)]); add(h,70,[report(70)]);
+  assert.deepEqual(values(h,"a","output"),[null,null,20,null,null,null,null,null,20]);
+  assert.equal(h.frames[1].gap,true);
+  assert.equal(h.frames[3].gap,true);
+});
+
+test("resource histories retain per-device identity, true sample ages, gaps and deduplicated sensor observations", () => {
+  const h=new NetworkHistory(), gib=2**30;
+  const devices=[
+    {id:"one",name:"GPU",totalBytes:8*gib,usedBytes:2*gib,availableBytes:4*gib},
+    {id:"two",name:"GPU",totalBytes:24*gib,usedBytes:15*gib,availableBytes:6*gib}
+  ];
+  const reading=(t,sample,extra={})=>report(t+600,{resourceObservedAt:time(sample+600),cpuPercent:0,gpuPercent:12,
+    ramUsedBytes:8*gib,ramTotalBytes:16*gib,vram:devices,...extra});
+  add(h,10,[reading(10,9)]); add(h,15,[reading(15,9)]); add(h,20,[reading(20,18)]);
+  add(h,25,[],[{id:"a"}]); add(h,30,[reading(30,29,{vram:[devices[0]]})]);
+  assert.deepEqual(values(h,"a","cpu"),[0,0,null,0]);
+  assert.deepEqual(values(h,"a","ram"),[50,50,null,50]);
+  assert.deepEqual(values(h,"a","used","two"),[15,15,null,null]);
+  assert.deepEqual(values(h,"a","headroom","one"),[4,4,null,4]);
+  assert.deepEqual(points(h.frames,"a","cpu").map(p=>p.at),[9,18,25,29].map(t=>Date.parse(time(t))));
+  add(h,50,[reading(50,20)]);
+  assert.equal(values(h,"a","cpu").at(-1),null);
+});
+
+test("only the last ten minutes of observations are retained at the fastest supported poll", () => {
+  const h = new NetworkHistory();
+  for (let t=0;t<900;t+=2) add(h,t,[report(t)]);
+  assert.equal(h.frames.length,301);
+  assert.equal(h.frames[0].at,h.frames.at(-1).at-600000);
 });
 
 test("activity polls only while visible, aborts and discards obsolete reads, and never overlaps a flight", async () => {

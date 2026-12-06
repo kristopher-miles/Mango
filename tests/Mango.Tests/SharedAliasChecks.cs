@@ -244,7 +244,7 @@ internal static partial class PeerChecks
 
     private static async Task<WebApplication> StartAliasProviderAsync(string native, int context, bool vision, string image,
         ConcurrentDictionary<string, TaskCompletionSource<string>> calls, ConcurrentDictionary<string, TaskCompletionSource> holds,
-        string? instanceId = null)
+        string? instanceId = null, Func<string, object?>? usage = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -285,6 +285,8 @@ internal static partial class PeerChecks
             var tokens = text.StartsWith("compressible ", StringComparison.Ordinal) ? text.Length / 4 : text.Length;
             if (tokens > context || !vision && text == "provider measured overflow")
                 return Results.BadRequest(new { error = new { code = "context_length_exceeded" } });
+            if (usage?.Invoke(text) is { } measured)
+                return Results.Json(new { id = native, model = instanceId ?? native, usage = measured });
             return Results.Json(new { id = native, model = instanceId ?? native });
         });
         if (vision)

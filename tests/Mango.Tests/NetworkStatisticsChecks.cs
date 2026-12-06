@@ -3,11 +3,13 @@ using System.Text.Json;
 using Mango.Host;
 using Mango.Logging;
 using Mango.Peers;
+using Mango.Resources;
 
 internal static partial class PeerChecks
 {
     public static async Task CheckNetworkStatisticsAsync(string root)
     {
+        await CheckActivityResourceSampleAsync(root);
         var clock = new PairingClock();
         var tailnet = await Tailnet.ReadAsync(CancellationToken.None);
         var address = tailnet.LocalAddresses.First();
@@ -15,7 +17,8 @@ internal static partial class PeerChecks
         const string native = "fixture-shared-exact-text";
         const string leftAlias = "writer-left";
         const string rightAlias = "writer-right";
-        await using var provider = await StartAliasProviderAsync(native, 2048, false, "fixture-image", new(), new());
+        await using var provider = await StartAliasProviderAsync(native, 2048, false, "fixture-image", new(), new(),
+            usage: text => text == "s2" ? null : new { prompt_tokens = 11, completion_tokens = 7 });
         var leftDirectory = Path.Combine(root, "statistics-left");
         var leftPort = Port(address);
         await using var left = await Host.StartAsync(leftDirectory, tailnet, leftPort, time: clock);
@@ -46,6 +49,9 @@ internal static partial class PeerChecks
         Check(first.GetProperty("firstClassNodes").GetInt32() == 2 && first.GetProperty("openFirstClassNodes").GetInt32() == 2 &&
             Node(first, rightId).GetProperty("recentModels")[0].GetString() == rightAlias,
             "same-name automatic rating inheritance marks both contributors and the unrouted one uses its ranked fallback");
+        var before = Node(await Local(http, right, "network/activity"), leftId);
+        var epoch = before.GetProperty("counterEpoch").GetGuid();
+        Check(epoch != Guid.Empty && before.GetProperty("completedRequests").GetInt64() == 0, "a new timeline has a counter baseline");
         Check((await Get("capacity?minimumRating=5", key)).GetProperty("firstClassNodes").GetInt32() == 0,
             "the requested first-class threshold is applied consistently across peers");
 
@@ -56,11 +62,18 @@ internal static partial class PeerChecks
         var active = Node(busy, leftId);
         Check(busy.GetProperty("openFirstClassNodes").GetInt32() == 1 && active.GetProperty("clientsLast10Minutes").GetInt32() == 2 &&
             active.GetProperty("recentModels").EnumerateArray().Select(item => item.GetString()).SequenceEqual(new[] { leftAlias, leftAlias, leftAlias }) &&
-            !active.TryGetProperty("firstClassRating", out _) && !active.TryGetProperty("requests", out _),
+            !active.TryGetProperty("firstClassRating", out _) && !active.TryGetProperty("requests", out _) &&
+            !active.TryGetProperty("completedRequests", out _),
             "capacity counts distinct clients and returns the last three served aliases without scores or request details");
         var activity = await Local(http, right, "network/activity");
-        Check(Node(activity, leftId).GetProperty("requests").EnumerateArray().Any(request => request.GetProperty("origin").GetGuid() == rightId),
+        var timeline = Node(activity, leftId);
+        Check(timeline.GetProperty("requests").EnumerateArray().Any(request => request.GetProperty("origin").GetGuid() == rightId),
             "the private Activity response carries ingress-to-serving flow");
+        Check(timeline.GetProperty("counterEpoch").GetGuid() == epoch && timeline.GetProperty("completedRequests").GetInt64() == 3 &&
+            timeline.GetProperty("promptTokensTotal").GetInt64() == 22 && timeline.GetProperty("outputTokensTotal").GetInt64() == 14 &&
+            timeline.GetProperty("promptTokensUnreported").GetInt64() == 1 && timeline.GetProperty("outputTokensUnreported").GetInt64() == 1 &&
+            Node(activity, rightId).GetProperty("completedRequests").GetInt64() == 0,
+            "serving counts results once, keeps observed usage distinct from missing usage, and leaves forwarded work off the ingress counters");
 
         clock.Now += TimeSpan.FromMinutes(5);
         var quiet = await Get("capacity", key);
@@ -72,6 +85,8 @@ internal static partial class PeerChecks
             Node(expired, leftId).GetProperty("modelsLast10Minutes").GetArrayLength() == 0 &&
             Node(expired, leftId).GetProperty("recentModels").GetArrayLength() == 3,
             "expiry leaves the last three served models intact");
+        Check(Node(await Local(http, right, "network/activity"), leftId).GetProperty("promptTokensTotal").GetInt64() == 22,
+            "timeline totals do not fall when the rolling history expires");
 
         await left.DisposeAsync();
         var partial = await Get("capacity", key);
@@ -81,6 +96,9 @@ internal static partial class PeerChecks
         var recovered = await Get("capacity", key);
         Check(Node(recovered, leftId).GetProperty("recentModels").GetArrayLength() == 3,
             "the restarted peer recovers its most recent served models from retained logs");
+        var afterRestart = Node(await Local(http, right, "network/activity"), leftId);
+        Check(afterRestart.GetProperty("counterEpoch").GetGuid() != epoch && afterRestart.GetProperty("completedRequests").GetInt64() == 0,
+            "a restarted timeline starts a new epoch even when retained logs are available");
         await Local(http, restarted, "logs/settings", LogSettings(RequestLogMode.Off), await Unlock(http, restarted, Password));
         var withoutLogs = Node(await Get("capacity", key), leftId).GetProperty("recentModels");
         Check(withoutLogs.GetArrayLength() == 1 && withoutLogs[0].GetString() == leftAlias,
@@ -105,5 +123,26 @@ internal static partial class PeerChecks
         static int Rating(JsonElement result, string name, string kind) => result.GetProperty("models").EnumerateArray()
             .Single(value => value.GetProperty("name").GetString() == name && value.GetProperty("kind").GetString() == kind)
             .GetProperty("rating").GetInt32();
+    }
+
+    private static async Task CheckActivityResourceSampleAsync(string root)
+    {
+        var clock = new PairingClock();
+        var directory = Directory.CreateDirectory(Path.Combine(root, "activity-sample")).FullName;
+        var settings = new SnapshotFile<LocalSettings>(Path.Combine(directory, "local-settings.json"), LocalSettings.Validate);
+        await settings.LoadAsync(new LocalSettings { Role = LocalRole.Contributor });
+        const long gib = 1024L * 1024 * 1024;
+        using var protection = new ResourceProtection(directory, settings, ram: () => (16UL * gib, 12UL * gib), clock: clock);
+        await protection.InitializeAsync();
+        protection.ApplyObservation(new(clock.Now, 16 * gib, 12 * gib, 0, 0,
+            [new("gpu-a", "Same GPU", false, 16 * gib, 8 * gib), new("gpu-b", "Same GPU", false, 16 * gib, 2 * gib),
+                new("integrated", "Shared memory", true, null, null)], "activity-fixture", [], true, null, TotalCpu: 37, TotalGpu: 62));
+        var sample = protection.ActivitySample();
+        Check(sample is { CpuPercent: 37, GpuPercent: 62, RamUsedBytes: 4 * gib } && sample.At == clock.Now &&
+            sample.Vram.Select(gpu => gpu.Id).SequenceEqual(new[] { "gpu-a", "gpu-b" }) &&
+            sample.Vram.Select(gpu => gpu.AvailableBytes).SequenceEqual(new long?[] { 7 * gib, 13 * gib }),
+            "resource timelines take CPU, GPU and RAM from one observation and keep identically named devices separate");
+        clock.Now += TimeSpan.FromSeconds(10);
+        Check(protection.ActivitySample() is null, "an old hardware reading is not reported as a fresh Activity sample");
     }
 }

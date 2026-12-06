@@ -9,7 +9,7 @@
 <script src="/network-catalog.js" defer></script>
 <script src="/enrollment.js" defer></script>
 <script src="/network.js" defer></script>
-<script src="/network-activity.js" defer></script><script src="/activity.js" defer></script><script src="/dashboard.js" defer></script>
+<script src="/network-history.js" defer></script><script src="/network-activity.js" defer></script><script src="/activity.js" defer></script><script src="/dashboard.js" defer></script>
 <script src="/telemetry.js" defer></script><script src="/resources.js" defer></script>
 <script src="/logs.js" defer></script>
 </head><body>
@@ -111,27 +111,44 @@
         </form><p id="alias-feedback" class="field-status" role="status"></p></section></section>
 <section data-page="serving/measurements" class="page " hidden><section class="panel"><h2 id="measurement-title">Benchmark measurements</h2><p id="resource-benchmark" class="muted"></p><div class="actions"><button id="resource-benchmark-missing" type="button" class="secondary" disabled title="Force benchmarks for models without a valid sample on this host. Active local work will be interrupted.">Benchmark missing on this computer</button><span class="muted">Interrupts active local work.</span></div><p id="resource-missing-feedback" class="field-status" role="status"></p><div id="measurements-home"><div id="measurement-detail"><p id="measure-feedback" class="field-status" role="status"></p><p id="resource-profile" class="muted"></p><ul id="resource-passes" class="work-list"></ul><div class="actions" id="measurement-controls"><span class="muted">Forcing a benchmark interrupts active local work.</span><button id="resource-retry" type="button" class="secondary">Force benchmark</button></div></div></div><a href="#/serving">Back to Serving</a></section></section>
 <section data-page="activity" class="page network-activity" hidden>
-  <div class="activity-toolbar">
-    <div class="activity-switch" role="group" aria-label="Activity layout">
+  <div class="monitor-toolbar">
+    <div class="monitor-layout" role="group" aria-label="Activity layout">
       <button type="button" data-activity-layout="composite" aria-pressed="true"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#composite"></use></svg>Composite</button>
       <button type="button" data-activity-layout="split" aria-pressed="false"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#overview"></use></svg>Split</button>
     </div>
-    <div class="activity-freshness"><span id="activity-coverage">Connecting…</span><time id="activity-updated"></time></div>
+    <label>Window<select id="activity-window"><option value="120">2 minutes</option><option value="300">5 minutes</option><option value="600" selected>10 minutes</option></select></label>
+    <span class="monitor-coverage" id="activity-coverage">Connecting…</span>
   </div>
   <p id="activity-notice" class="warning" role="status" hidden></p>
-  <div id="activity-composite" hidden>
-    <section class="panel activity-capacity">
-      <div class="activity-section-heading"><h2>Network capacity</h2><span id="activity-first-class"></span></div>
-      <div id="activity-metrics" class="activity-metrics"></div>
-      <div class="activity-loaded"><h3>Loaded models</h3><div id="activity-models" class="activity-models"></div></div>
-    </section>
-    <section class="panel activity-traffic">
-      <div class="activity-section-heading"><h2>Request flow</h2><span>Reported requests · last 10 min</span></div>
-      <div class="activity-flow-heading" aria-hidden="true"><span>Ingress</span><span>Serving</span></div>
-      <div id="activity-flow" role="region" aria-label="Request flow from ingress to serving nodes" tabindex="0"></div>
-    </section>
+  <div id="activity-board" hidden>
+    <div class="monitor-inspector">
+      <label for="activity-cursor">Inspect time</label><input id="activity-cursor" type="range" min="0" max="0" value="0">
+      <time id="activity-time"></time><button type="button" id="activity-live" aria-pressed="true">Live</button>
+    </div>
+    <div id="activity-composite">
+      <div class="monitor-top">
+        <section class="monitor-panel monitor-timeline">
+          <header><h2>Serving timeline</h2><label><span class="sr-only">Timeline scope</span><select id="activity-scope"><option value="">Whole network</option></select></label></header>
+          <div id="activity-trends"></div><p class="monitor-note" id="activity-sample-note"></p>
+        </section>
+        <section class="monitor-panel monitor-compare">
+          <header><h2>Node comparison</h2><label><span class="sr-only">Compare nodes by</span><select id="activity-compare-metric"><option value="running">Running requests</option><option value="waiting">Queued requests</option><option value="available">Available slots</option><option value="completions">Completions / min</option><option value="prompt">Prompt tokens / s</option><option value="output">Output tokens / s</option></select></label></header>
+          <div id="activity-comparison" class="monitor-previews"></div>
+        </section>
+      </div>
+      <div class="monitor-lower">
+        <section class="monitor-panel"><header><h2>Node resources</h2><label><span class="sr-only">Resource node</span><select id="activity-resource-node"></select></label></header>
+          <div id="activity-resources"></div>
+          <div class="monitor-device"><label>GPU device<select id="activity-device"></select></label></div><div id="activity-memory"></div>
+        </section>
+        <section class="monitor-panel"><header><h2>Latest request paths</h2><span id="activity-path-count"></span></header>
+          <div id="activity-paths" class="monitor-paths"></div>
+          <h3 class="monitor-subhead">Models loaded now</h3><div id="activity-models" class="monitor-models"></div>
+        </section>
+      </div>
+    </div>
+    <section id="activity-split" hidden><div class="monitor-split-head"><h2>Contributing nodes</h2><span id="activity-split-count"></span></div><div id="activity-tiles"></div></section>
   </div>
-  <section id="activity-nodes" hidden><div class="activity-section-heading"><h2 id="activity-nodes-title">Network nodes</h2><span id="activity-nodes-count"></span></div><div id="activity-cards" class="activity-cards"></div></section>
 </section>
 <section data-page="requests" class="page" hidden><div class="panel request-feed">
         <div class="request-band live-band"><h2>Live requests</h2><span id="requests-status" role="status" class="muted"></span></div>
