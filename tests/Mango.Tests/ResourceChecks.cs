@@ -458,7 +458,11 @@ internal static class ResourceChecks
                 await context.Response.WriteAsync("data: {\"usage\":{\"completion_tokens\":11}}\n\ndata: [DONE]\n\n");
                 return;
             }
-            Interlocked.Increment(ref calls);
+            if (Interlocked.Increment(ref calls) == 2)
+            {
+                context.Response.StatusCode = 409;
+                return;
+            }
             if (tokens > 490)
             {
                 context.Response.StatusCode = 400;
@@ -486,12 +490,16 @@ internal static class ResourceChecks
         {
             Check(speedCalls == 0 && calls == 0, "the background worker waits for local idle time");
             clock.Advance(301);
-            while (Profile().ValueKind == JsonValueKind.Null || Profile().GetProperty("measurements").GetArrayLength() < 4)
+            while (Profile().ValueKind == JsonValueKind.Null || Profile().GetProperty("retryAt").ValueKind == JsonValueKind.Null)
                 await Task.Delay(25, deadline.Token);
             Check(speedCalls == 1 && Profile().GetProperty("speed").GetProperty("error").ValueKind == JsonValueKind.String,
                 "failed speed samples back off while warm qualification proceeds");
+            resources.AdvanceBenchmarks(providers, deadline.Token);
+            Check(calls == 2 && Profile().GetProperty("measurements").GetArrayLength() == 1,
+                "a temporary conflict backs off and keeps the finished benchmark pass");
             clock.Advance(300);
-            while (resources.RouteTiming(model, Chat.Operation).GenerationTokensPerSecond is null)
+            while (resources.RouteTiming(model, Chat.Operation).GenerationTokensPerSecond is null ||
+                Profile().GetProperty("measurements").GetArrayLength() < 4)
                 await Task.Delay(25, deadline.Token);
             Check(resources.RouteTiming(model, Chat.Operation).GenerationTokensPerSecond > 20 && speedCalls == 2 &&
                 !Profile().GetProperty("speed").GetProperty("providerGenerationRate").GetBoolean(),
@@ -499,7 +507,7 @@ internal static class ResourceChecks
             var passes = Profile().GetProperty("measurements").EnumerateArray().ToArray();
             var full = passes.Single(item => item.GetProperty("pass").GetString() == "full");
             var reuse = passes.Single(item => item.GetProperty("pass").GetString() == "reuse");
-            Check(calls == 5 && probeCalls == 2 && loads == 0 && unloads == 0 && loaded && !Profile().GetProperty("complete").GetBoolean() &&
+            Check(calls == 6 && probeCalls == 4 && loads == 0 && unloads == 0 && loaded && !Profile().GetProperty("complete").GetBoolean() &&
                 full.GetProperty("workload").GetProperty("units").GetInt64() == 507 &&
                 reuse.GetProperty("promptTokens").GetInt32() == full.GetProperty("promptTokens").GetInt32(),
                 "chat calibration preserves the running configuration and reuses the accepted full-context input after a refusal");

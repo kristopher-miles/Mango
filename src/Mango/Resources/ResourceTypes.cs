@@ -33,7 +33,8 @@ internal sealed record BenchmarkMeasurement(Workload Workload, string Pass, int?
     TimeSpan Elapsed, TimeSpan? FirstToken, double? PromptMilliseconds, double? TokensPerSecond, bool? ReusedCache,
     MemoryCost? ObservedIncrement, long? WorkerPeakRamBytes, int Samples, int? CachedTokens = null, MemoryCost? SettledIncrement = null, string? LoadIdentity = null);
 internal sealed record BenchmarkProfile(string Deployment, string Configuration, string Runtime, InferenceOperation Operation,
-    DateTimeOffset Updated, BenchmarkMeasurement[] Measurements, bool Complete, string? Error, BenchmarkSpeed? Speed = null);
+    DateTimeOffset Updated, BenchmarkMeasurement[] Measurements, bool Complete, string? Error, BenchmarkSpeed? Speed = null,
+    DateTimeOffset? RetryAt = null, int TemporaryFailures = 0);
 internal sealed record BenchmarkSpeed(DateTimeOffset At, double? TokensPerSecond, string? Error,
     TimeSpan? Elapsed = null, int? PromptTokens = null, int Attempts = 0, bool? ProviderGenerationRate = null,
     TimeSpan? FirstToken = null, int? OutputTokens = null);

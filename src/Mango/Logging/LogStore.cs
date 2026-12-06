@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
 using Mango.Host;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Mango.Logging;
 
@@ -20,6 +21,7 @@ internal sealed partial class LogStore : IAsyncDisposable
     private readonly SnapshotFile<Journal> journal;
     private readonly TimeProvider clock;
     private readonly SemaphoreSlim disk = new(1);
+    private readonly MemoryCache viewSegments = new(new MemoryCacheOptions { SizeLimit = 24L * 1024 * 1024 });
     private readonly Channel<Write> writes = Channel.CreateBounded<Write>(new BoundedChannelOptions(512)
     {
         SingleReader = true, FullMode = BoundedChannelFullMode.Wait
@@ -144,6 +146,7 @@ internal sealed partial class LogStore : IAsyncDisposable
                     Volatile.Write(ref failure, StaleGeneration);
                     return;
                 }
+                viewSegments.Clear();
                 var firstEnrollment = state.Epoch is { Network: null } && epoch.Network is not null;
                 if (firstEnrollment)
                 {
@@ -408,6 +411,7 @@ internal sealed partial class LogStore : IAsyncDisposable
         stop.CancelAfter(TimeSpan.FromSeconds(3));
         await writer;
         stop.Dispose();
+        viewSegments.Dispose();
         disk.Dispose();
     }
 }

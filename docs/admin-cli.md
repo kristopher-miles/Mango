@@ -85,3 +85,7 @@ printf '%s\n' '{"name":"chat","scopes":["chat"],"priority":"normal","neverExpire
   Mango admin --target 100.64.0.10 keys issue --stdin
 Mango admin --target 100.64.0.10 logs export 2026-11-21 > mango-logs.zip
 ```
+
+## Clear retained network logs
+
+Sign in with `Mango admin login`, then send `{"confirm":true}` to `Mango admin logs clear --stdin`. This permanently clears retained logs and payloads across the enrolled network. Models, provider settings, keys, and enrollment are preserved. The command reports pending nodes. Offline nodes apply the same deletion when they reconnect, before their older logs can be collected.

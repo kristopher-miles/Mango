@@ -31,6 +31,8 @@ internal static partial class PeerChecks
         var status = await Tailnet.ReadAsync(timeout.Token);
         var address = status.LocalAddresses.FirstOrDefault() ?? throw new InvalidOperationException("Peer activity checks require a local Tailscale address.");
         await TestPhaseSevenAsync(root, status, address);
+        await TestBusyLogViewAsync(root, status, address);
+        await TestMissedLogCollectionAsync(root, status, address);
     }
 
     private static async Task TestPhaseSevenAsync(string root, TailnetStatus status, IPAddress address)
@@ -224,6 +226,7 @@ internal static partial class PeerChecks
                 "manual collection reads peer logs directly if the elected collector declines the aggregate");
 
             await owner.DisposeAsync();
+            var providerSettings = await File.ReadAllBytesAsync(Path.Combine(ownerPath, "providers.json"));
             var clear = await Local(http, first, "logs/clear", new { confirm = true }, admin, HttpMethod.Post);
             Check(clear.GetProperty("localCleared").GetBoolean() &&
                 clear.GetProperty("clear").GetProperty("pending").GetArrayLength() == 1 &&
@@ -235,6 +238,9 @@ internal static partial class PeerChecks
             Check(!(await LogPage(owner.Network.Logs, node)).Entries.Any(entry => entry.Kind is LogKind.Request or LogKind.Attempt) &&
                 (await CollectLogDay(http, first)).GetProperty("requests").GetInt32() == 0 &&
                 (await ReadLogZip(http, first)).Entries.Count == 2, "cleared payloads cannot return through collection");
+            var afterClear = await File.ReadAllBytesAsync(Path.Combine(ownerPath, "providers.json"));
+            Check(providerSettings.SequenceEqual(afterClear) &&
+                owner.Network.Snapshot.Self?.Id == node, "logs-only clearing preserves provider configuration and enrollment");
             await SendLogBody(http, first.TailAddress, key, "/v1/audio/speech", Encoding.UTF8.GetBytes(SpeechBody), "application/json");
             await WaitForLogEntries(first.Network.Logs, here, items => items.Any(item => item.Kind == LogKind.Request));
             await Local(http, first, "network/reset", new { confirm = true, newPassword = Reset }, admin);
@@ -243,6 +249,71 @@ internal static partial class PeerChecks
             await Request(http, HttpMethod.Get, first.TailAddress + "/v1/models", key, expected: 401);
         }
         finally { await owner.DisposeAsync(); }
+    }
+
+    private static async Task TestBusyLogViewAsync(string root, TailnetStatus status, IPAddress address)
+    {
+        var path = Path.Combine(root, "busy-log-view");
+        await using var host = await Host.StartAsync(path, status, Port(address));
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+        var zone = host.Network.Logs.Configuration.Policy.TimeZone;
+        var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, LogPolicy.Zone(zone)!).DateTime);
+        var start = LogWindow.For(day, LogPolicy.Zone(zone)!).Start.AddHours(9);
+        var busy = Guid.Parse("11111111-1111-1111-1111-111111111111");
+        var later = Guid.Parse("22222222-2222-2222-2222-222222222222");
+        var request = Guid.NewGuid();
+        var first = Path.Combine(path, "logs", "journal", "aggregate", start.UtcDateTime.ToString("yyyyMMdd"), busy.ToString("N"), "00000000000000000001");
+        var second = Path.Combine(Path.GetDirectoryName(Path.GetDirectoryName(first))!, later.ToString("N"), "00000000000000000001");
+        Directory.CreateDirectory(first);
+        Directory.CreateDirectory(second);
+        var compact = new JsonSerializerOptions(Json) { WriteIndented = false };
+        var flood = Enumerable.Range(1, 10_005).Select(sequence => new LogEntry(Guid.NewGuid(), LogKind.Request,
+            start, busy, "Busy ingress", Sequence: sequence, KeyName: "flood"));
+        var notice = new LogEntry(Guid.NewGuid(), LogKind.Operation, start.AddMinutes(3), later, "Other peer", Sequence: 3, Reason: "Recent event");
+        await File.WriteAllLinesAsync(Path.Combine(first, "events.ndjson"), flood.Select(entry => JsonSerializer.Serialize(entry, compact)));
+        await File.WriteAllLinesAsync(Path.Combine(second, "events.ndjson"), new[]
+        {
+            new LogEntry(Guid.NewGuid(), LogKind.Request, start.AddMinutes(1), later, "Other peer", Sequence: 1, Request: request, KeyName: "new-key"),
+            new LogEntry(Guid.NewGuid(), LogKind.Attempt, start.AddMinutes(2), later, "Other peer", Sequence: 2, Request: request, KeyName: "new-key"),
+            notice
+        }.Select(entry => JsonSerializer.Serialize(entry, compact)));
+
+        var view = await Local(http, host, $"logs?day={day:yyyy-MM-dd}&limit=1");
+        var entries = view.GetProperty("entries").EnumerateArray().ToArray();
+        Check(view.GetProperty("requests").GetInt32() == 10_006 && view.GetProperty("attempts").GetInt32() == 1 &&
+            entries.Count(entry => entry.TryGetProperty("request", out var id) && id.ValueKind == JsonValueKind.String && id.GetGuid() == request) == 2 &&
+            entries.Any(entry => entry.GetProperty("id").GetGuid() == notice.Id),
+            "a busy peer cannot hide another peer's usage, newest complete request, or operation");
+        var filtered = await Local(http, host, $"logs?day={day:yyyy-MM-dd}&key=new-key&limit=1");
+        Check(filtered.GetProperty("requests").GetInt32() == 1 && filtered.GetProperty("attempts").GetInt32() == 1,
+            "filters search the retained day past the old scan cutoff");
+    }
+
+    private static async Task TestMissedLogCollectionAsync(string root, TailnetStatus status, IPAddress address)
+    {
+        var clock = new JournalClock(DateTimeOffset.UtcNow.AddDays(-2));
+        await using var host = await Host.StartAsync(Path.Combine(root, "missed-log-day"), status, Port(address), time: clock);
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false });
+        await Local(http, host, "network/create", new { name = "Catch-up fixture", password = Password, role = "leech", benchmarkPolicy = "never" });
+        var store = host.Network.Logs;
+        var config = store.Configuration;
+        Check(await store.PrepareAsync(default), "the enrolled log generation is ready for the fixture");
+        var zone = LogPolicy.Zone(config.Policy.TimeZone)!;
+        var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(clock.Now, zone).DateTime);
+        var window = LogWindow.For(day, zone);
+        var entry = new LogEntry(Guid.NewGuid(), LogKind.Operation, clock.Now, config.Node, config.Name);
+        store.Queue(config, entry);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        while (!(await store.ReadPageAsync(config.Epoch, window, config.Node, 0, timeout.Token)).Entries.Any(item => item.Id == entry.Id))
+            await Task.Delay(20, timeout.Token);
+        await store.SaveCollectionAsync(new(config.Epoch, day, config.Policy.TimeZone, config.Node, clock.Now,
+            [new(config.Node, config.Name!, LogCoverage.Received, 0, clock.Now)]), timeout.Token);
+
+        clock.Now = clock.Now.AddDays(2);
+        Check(await host.Network.CatchUpLogsAsync(timeout.Token), "catch-up collects the most recent missed day");
+        Check(await host.Network.CatchUpLogsAsync(timeout.Token), "catch-up progresses to the older missed day");
+        var recovered = await store.ReadCollectionAsync(config.Epoch, day, config.Policy.TimeZone, timeout.Token);
+        Check(recovered?.Sources.Single().Watermark > 0, "a collection made before midnight cannot mask the missed final collection");
     }
 
     private sealed class CollectionTransport() : DelegatingHandler(new SocketsHttpHandler { UseProxy = false })

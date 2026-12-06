@@ -11,6 +11,8 @@ namespace Mango.Providers;
 
 internal abstract class ProviderAdapter(HttpClient http, ProviderEndpoint endpoint)
 {
+    internal const string StateConflict = "The provider is busy or its model state has changed.";
+    internal const string TemporarilyUnavailable = "The provider is temporarily unavailable.";
     protected ProviderEndpoint Endpoint { get; } = endpoint;
     protected bool Managed => Endpoint.Mode == ProviderMode.Managed;
     public virtual int? OwnedProcessId => null;
@@ -115,8 +117,8 @@ internal abstract class ProviderAdapter(HttpClient http, ProviderEndpoint endpoi
             401 or 403 => "The provider refused its configured credential or management permission.",
             404 or 405 or 501 => "The provider does not expose this operation for the selected deployment.",
             400 or 422 => "The provider rejected the request parameters or input limits.",
-            409 => "The provider is busy or its model state has changed.",
-            429 or 503 => "The provider is temporarily unavailable.",
+            409 => StateConflict,
+            429 or 503 => TemporarilyUnavailable,
             _ => $"The provider returned HTTP {status}."
         });
     }

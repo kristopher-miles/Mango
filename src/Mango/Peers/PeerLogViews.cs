@@ -27,26 +27,26 @@ internal sealed partial class PeerNetwork
         var running = job is { Work.IsCompleted: false };
         LogCollection? collected = null;
         LogSource[] coverage = [];
-        List<LogEntry> details = [];
+        var heads = new SortedSet<(DateTimeOffset Time, Guid Id)>();
+        var groupTimes = new Dictionary<Guid, DateTimeOffset>();
+        var events = new PriorityQueue<LogEntry, (DateTimeOffset, Guid)>();
+        var details = new Dictionary<Guid, List<LogEntry>>();
         var keys = new Dictionary<string, Usage>(StringComparer.Ordinal);
         var sources = new Dictionary<string, Usage>(StringComparer.Ordinal);
-        var scanned = 0;
         var requests = 0;
         var attempts = 0;
-        var capped = false;
+        var moreRequests = false;
+        bool Matches(LogEntry entry) =>
+            (string.IsNullOrEmpty(key) || entry.KeyName?.Contains(key, StringComparison.OrdinalIgnoreCase) == true) &&
+            (string.IsNullOrEmpty(source) || entry.Source?.Address?.Contains(source, StringComparison.OrdinalIgnoreCase) == true);
+        static (DateTimeOffset, Guid) SortKey(LogEntry entry) => (entry.CompletedAt ?? entry.At, entry.Id);
         if (Logs.Available(config.Epoch))
         {
             collected = await Logs.ReadCollectionAsync(config.Epoch, day, config.Policy.TimeZone, cancellation);
             coverage = await CoverageAsync(config, window, snapshot, collected, cancellation);
             await foreach (var entry in LogEntriesAsync(config, window, cancellation))
             {
-                if (++scanned > 10_000)
-                {
-                    capped = true;
-                    break;
-                }
-                if (key is { Length: > 0 } && entry.KeyName?.Contains(key, StringComparison.OrdinalIgnoreCase) != true ||
-                    source is { Length: > 0 } && entry.Source?.Address?.Contains(source, StringComparison.OrdinalIgnoreCase) != true)
+                if (!Matches(entry))
                     continue;
                 if (entry.Kind == LogKind.Request)
                 {
@@ -56,12 +56,42 @@ internal sealed partial class PeerNetwork
                 }
                 if (entry.Kind == LogKind.Attempt)
                     attempts++;
-                details.Add(entry);
+                if (entry.Kind is not (LogKind.Request or LogKind.Attempt))
+                {
+                    events.Enqueue(entry, SortKey(entry));
+                    if (events.Count > 80)
+                        events.Dequeue();
+                    continue;
+                }
+
+                var id = entry.Request ?? entry.Id;
+                var time = entry.CompletedAt ?? entry.At;
+                if (groupTimes.TryGetValue(id, out var earlier))
+                {
+                    if (time <= earlier)
+                        continue;
+                    heads.Remove((earlier, id));
+                }
+                heads.Add((time, id));
+                groupTimes[id] = time;
+                if (heads.Count > limit)
+                {
+                    var oldest = heads.Min;
+                    heads.Remove(oldest);
+                    groupTimes.Remove(oldest.Id);
+                    moreRequests = true;
+                }
+            }
+            if (heads.Count != 0)
+            {
+                foreach (var head in heads)
+                    details.Add(head.Id, []);
+                await foreach (var entry in LogEntriesAsync(config, window, cancellation))
+                    if (entry.Kind is LogKind.Request or LogKind.Attempt && Matches(entry) &&
+                        details.TryGetValue(entry.Request ?? entry.Id, out var group))
+                        group.Add(entry);
             }
         }
-        var ordered = details.OrderByDescending(item => item.CompletedAt ?? item.At).ToArray();
-        var groups = ordered.Where(item => item.Kind is LogKind.Request or LogKind.Attempt)
-            .GroupBy(item => item.Request ?? item.Id).ToArray();
         var result = new
         {
             Settings = config.Policy, Day = day, Today = Today(config.Policy.TimeZone), window.Start, window.End,
@@ -70,12 +100,12 @@ internal sealed partial class PeerNetwork
                 Running = running, RunningDay = running ? job?.Day : null,
                 Error = Volatile.Read(ref logJobError), Sources = coverage },
             Store = Logs.Status, Clear = LogClearView(snapshot),
-            Requests = requests, Attempts = attempts, Capped = capped,
+            Requests = requests, Attempts = attempts, Capped = false,
             ByKey = keys.Values.OrderByDescending(item => item.Requests).ToArray(),
             BySource = sources.Values.OrderByDescending(item => item.Requests).ToArray(),
-            MoreRequests = groups.Length > limit,
-            Entries = groups.Take(limit).SelectMany(group => group)
-                .Concat(ordered.Where(item => item.Kind is not (LogKind.Request or LogKind.Attempt)).Take(80)).ToArray()
+            MoreRequests = moreRequests && limit < 10_000,
+            Entries = heads.Reverse().SelectMany(head => details[head.Id].OrderByDescending(SortKey))
+                .Concat(events.UnorderedItems.Select(item => item.Element).OrderByDescending(SortKey)).ToArray()
         };
         if (Logs.Configuration.Epoch != config.Epoch)
             throw new PeerFailure(409, "Log history was cleared while reading. Refresh the view.");
@@ -128,7 +158,7 @@ internal sealed partial class PeerNetwork
             long after = 0;
             while (true)
             {
-                var page = await Logs.ReadPageAsync(config.Epoch, window, node, after, cancellation);
+                var page = await Logs.ReadPageAsync(config.Epoch, window, node, after, cancellation, pageSize: 512);
                 foreach (var entry in page.Entries)
                     yield return entry;
                 if (!page.More)

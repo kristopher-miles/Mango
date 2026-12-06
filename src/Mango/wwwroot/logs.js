@@ -97,7 +97,7 @@ function renderLogDiagnostics(view) {
   logList("#logs-sources", view.bySource, logUsage);
   logList("#logs-entries", events, logDetail);
   document.querySelector("#logs-count").textContent =
-    `${logCount(view.requests, "client request")} · ${logCount(view.attempts, "serving attempt")}.${view.capped ? " View limited to 10,000 records. The download includes all available records." : ""}`;
+    `${logCount(view.requests, "client request")} · ${logCount(view.attempts, "serving attempt")}.`;
 }
 function logRender(view) {
   renderLogPolicy(view);
@@ -107,7 +107,16 @@ function logRender(view) {
   if (logCollect.disabled !== view.collection.running) logCollect.disabled = view.collection.running;
   clearTimeout(logCollectionTimer);
   if (view.collection.running && !document.hidden)
-    logCollectionTimer = setTimeout(() => loadLogs().catch(logError), 1500);
+    logCollectionTimer = setTimeout(() => pollLogCollection().catch(logError), 1500);
+}
+
+async function pollLogCollection() {
+  if (document.hidden) return;
+  const status = await api("logs/collection");
+  if (status.running)
+    logCollectionTimer = setTimeout(() => pollLogCollection().catch(logError), 1500);
+  else
+    await loadLogs();
 }
 
 document.querySelector('[data-reveal="log-diagnostics"]').addEventListener("click", () => {

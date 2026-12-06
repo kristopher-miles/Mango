@@ -10,6 +10,7 @@ internal sealed record BudgetUpdate(string Deployment, InferenceOperation Operat
 
 internal sealed partial class ResourceProtection
 {
+    private const int BenchmarkRetryLimit = 3;
     private bool benchmarksReady;
     private string? benchmarkDeployment;
     private string? benchmarkPass;
@@ -282,7 +283,7 @@ internal sealed partial class ResourceProtection
                     Unsafe = data.Unsafe.Where(item => item != FaultKey(budget)).ToArray(),
                     Profiles = data.Profiles.Where(item => item.Deployment != deployment || item.Operation != operation)
                         .Concat(target.Profile is { } profile && profile.Measurements.Any(pass => pass.Pass == "cold")
-                            ? [profile with { Complete = false, Error = null, Speed = null,
+                            ? [profile with { Complete = false, Error = null, Speed = null, RetryAt = null, TemporaryFailures = 0,
                                 Measurements = profile.Measurements.Where(pass => pass.Pass == "cold").ToArray() }]
                             : []).ToArray()
                 }, cancellation);
@@ -462,6 +463,9 @@ internal sealed partial class ResourceProtection
                 "The provider rejected the request because it exceeds its context limit." } &&
             profile.Measurements.Any(pass => pass.Pass == "half") && !profile.Measurements.Any(pass => pass.Pass == "full"))
             profile = profile with { Error = null };
+        if (profile is { Complete: false, TemporaryFailures: 0, RetryAt: null,
+                Error: ProviderAdapter.StateConflict or ProviderAdapter.TemporarilyUnavailable })
+            profile = profile with { RetryAt = profile.Updated + BenchmarkIdle };
         return profile is { Error: MissingColdAllowance } &&
             profile.Measurements.Any(pass => pass.Pass == "cold" && pass.ObservedIncrement is not null)
             ? profile with { Error = null } : profile;
@@ -567,7 +571,7 @@ internal sealed partial class ResourceProtection
             var speedOnly = target is not null;
             target ??= candidates.FirstOrDefault(item => Matches(item) && Protected(item) &&
                 (forced?.SampleOnly == true ? !item.Model.Yolo : IsPending(item)) &&
-                (forced is not null || item.Profile?.Error is null ||
+                (forced is not null || item.Profile?.Error is null || item.Profile.RetryAt <= now ||
                     item.NativeBenchmark && item.Profile.Error == MissingColdAllowance) &&
                 !(convenient && PreserveLoadedBenchmark(item, catalog) && item.CanColdLoad &&
                     item.Profile?.Measurements.Any(pass => pass.Pass is "reuse" or "warm") == true &&
@@ -712,6 +716,12 @@ internal sealed partial class ResourceProtection
 
         try
         {
+            if (target.Profile?.RetryAt is not null)
+            {
+                await providers.RefreshAsync(model.EndpointId, cancellation);
+                model = providers.View.Models.FirstOrDefault(item => item.Id == model.Id) ??
+                    throw new ProviderFailure(409, ProviderAdapter.StateConflict);
+            }
             if (model.Instance is null && (target.HasLoadAllowance || target.NativeBenchmark))
                 await ReleaseBenchmarkSlotAsync(providers, target, cancellation);
             var needsCold = target.CanColdLoad && (model.Instance is null || !profile.Measurements.Any(pass => pass.Pass == "cold"));
@@ -773,7 +783,7 @@ internal sealed partial class ResourceProtection
                     break;
             }
             if (!target.CanColdLoad || profile.Measurements.Any(pass => pass.Pass == "cold"))
-                await SaveProfileAsync(profile with { Complete = true, Updated = clock.GetUtcNow() });
+                await SaveProfileAsync(profile with { Complete = true, Updated = clock.GetUtcNow(), RetryAt = null, TemporaryFailures = 0 });
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -795,7 +805,18 @@ internal sealed partial class ResourceProtection
                 if (runningForcedBenchmark)
                     forcedBenchmarkError = reason;
             if (!sampleOnly)
-                await SaveProfileAsync(profile with { Complete = false, Updated = clock.GetUtcNow(), Error = reason });
+            {
+                var now = clock.GetUtcNow();
+                var temporary = error is ProviderFailure { AllocationFailure: false, MemoryWait: false } failure &&
+                    (failure.CapacityWait || failure.Code == "generic_instance_retired" ||
+                     failure.Message is ProviderAdapter.StateConflict or ProviderAdapter.TemporarilyUnavailable);
+                var failures = profile.TemporaryFailures;
+                var retryAt = temporary && failures < BenchmarkRetryLimit ? now + BenchmarkIdle * (1 << failures) : (DateTimeOffset?)null;
+                if (retryAt is not null)
+                    failures++;
+                await SaveProfileAsync(profile with { Complete = false, Updated = now, Error = reason,
+                    RetryAt = retryAt, TemporaryFailures = failures });
+            }
             else if (profile.Speed is not { Error: null })
                 await SaveProfileAsync(profile with { Speed = new(clock.GetUtcNow(), null, reason) });
         }
@@ -903,7 +924,8 @@ internal sealed partial class ResourceProtection
         {
             Updated = clock.GetUtcNow(), Measurements = profile.Measurements.Where(item => item.Pass != pass.Pass).Append(pass).ToArray(),
             Complete = preserveCompletion && profile.Complete,
-            Error = preserveCompletion && (profile.Error != MissingColdAllowance || pass.ObservedIncrement is null) ? profile.Error : null
+            Error = preserveCompletion && (profile.Error != MissingColdAllowance || pass.ObservedIncrement is null) ? profile.Error : null,
+            RetryAt = preserveCompletion ? profile.RetryAt : null
         };
         await SaveProfileAsync(profile);
         return profile;
@@ -932,6 +954,7 @@ internal sealed partial class ResourceProtection
             data.Profiles is not { Length: <= 1536 } || data.Profiles.Any(item => item is null ||
                 !Enum.IsDefined(item.Operation) || !Hash(item.Deployment) || !Hash(item.Configuration) ||
                 item.Runtime is not { Length: 0 } && !Hash(item.Runtime) ||
+                item.TemporaryFailures is < 0 or > BenchmarkRetryLimit ||
                 item.Measurements is not { Length: <= 8 } ||
                 item.Measurements.Any(pass => pass is null || pass.ObservedIncrement is not null && !ValidCost(pass.ObservedIncrement) ||
                     pass.SettledIncrement is not null && !ValidCost(pass.SettledIncrement) || pass.LoadIdentity is not null && !Hash(pass.LoadIdentity))) ||

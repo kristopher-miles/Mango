@@ -9,6 +9,7 @@ namespace Mango.Peers;
 internal sealed partial class PeerNetwork
 {
     private static readonly TimeSpan SourceTransferBudget = TimeSpan.FromSeconds(135);
+    private static readonly TimeSpan LogCatchUpInterval = TimeSpan.FromMinutes(15);
     private readonly object logCollectionSync = new();
     private readonly SemaphoreSlim logTransferSlots = new(2);
     private CollectionJob? logJob;
@@ -21,6 +22,11 @@ internal sealed partial class PeerNetwork
         var routes = local.MapGroup("/logs");
         routes.MapGet("", (DateOnly? day, string? key, string? source, int? limit, HttpContext context) =>
             PeerRoutes.HandleAsync(context, token => ReadLogViewAsync(context.Request, day, key, source, Math.Clamp(limit ?? 80, 1, 10000), token)));
+        routes.MapGet("/collection", () =>
+        {
+            lock (logCollectionSync)
+                return new { Running = logJob is { Work.IsCompleted: false } };
+        });
         routes.MapPut("/settings", (LogSettingsUpdate update, HttpContext context) =>
             PeerRoutes.HandleAsync(context, token => SetLogPolicyAsync(context.Request, update, token)));
         routes.MapPost("/clear", (LogClearRequest input, HttpContext context) =>
@@ -120,22 +126,83 @@ internal sealed partial class PeerNetwork
 
     private async Task RunLogDaysAsync(CancellationToken cancellation)
     {
+        var nextCatchUp = clock.GetUtcNow();
         try
         {
             while (!cancellation.IsCancellationRequested)
             {
                 var zone = Logs.Configuration.Policy.TimeZone;
-                var today = Today(zone);
-                var next = LogWindowFor(today, zone).End;
-                var wait = next - clock.GetUtcNow();
+                var midnight = LogWindowFor(Today(zone), zone).End;
+                var due = nextCatchUp < midnight ? nextCatchUp : midnight;
+                var wait = due - clock.GetUtcNow();
                 if (wait > TimeSpan.Zero && await WaitForWakeAsync(logSchedule, wait, cancellation))
+                {
+                    nextCatchUp = clock.GetUtcNow();
                     continue;
-                await Logs.PrepareAsync(cancellation);
-                if (Logs.Configuration.Policy.TimeZone == zone && Today(zone) > today)
-                    _ = StartLogCollection(today, manual: false);
+                }
+                var retry = await CatchUpLogsAsync(cancellation);
+                nextCatchUp = retry ? clock.GetUtcNow() + LogCatchUpInterval : DateTimeOffset.MaxValue;
             }
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+    }
+
+    internal async Task<bool> CatchUpLogsAsync(CancellationToken cancellation)
+    {
+        var config = Logs.Configuration;
+        var snapshot = Snapshot;
+        if (!await Logs.PrepareAsync(cancellation) || !Logs.Available(config.Epoch))
+            return true;
+        if (snapshot.Self is not { } self || !IsMember)
+            return false;
+        if (!Ready)
+            return true;
+
+        var zone = config.Policy.TimeZone;
+        var today = Today(zone);
+        var epochStart = DateTimeOffset.FromUnixTimeMilliseconds(Math.Max(self.Joined.Time, config.Epoch.Generation?.Time ?? 0));
+        var firstDay = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(epochStart, LogPolicy.Zone(zone)!).DateTime);
+        var retained = today.AddDays(-config.Policy.RawDays);
+        if (retained > firstDay)
+            firstDay = retained;
+        var nodes = snapshot.Nodes.Values.Where(node => !node.Removed).Select(node => node.Id).ToHashSet();
+        var now = clock.GetUtcNow();
+        var waiting = false;
+        try
+        {
+            DateOnly? selected = null;
+            var lastAttempt = DateTimeOffset.MaxValue;
+            for (var day = today.AddDays(-1); day >= firstDay; day = day.AddDays(-1))
+            {
+                var previous = await Logs.ReadCollectionAsync(config.Epoch, day, zone, cancellation);
+                if (previous is null || previous.CollectedAt < LogWindowFor(day, zone).End)
+                {
+                    selected = day;
+                    break;
+                }
+                if (nodes.All(id => previous.Sources.Any(source => source.Node == id &&
+                    source.Coverage is LogCoverage.Received or LogCoverage.Off or LogCoverage.BeyondRetention)))
+                    continue;
+                waiting = true;
+                if (now - previous.CollectedAt >= LogCatchUpInterval && previous.CollectedAt < lastAttempt)
+                {
+                    selected = day;
+                    lastAttempt = previous.CollectedAt;
+                }
+            }
+            if (selected is not { } pending)
+                return waiting;
+            var job = StartLogCollection(pending, manual: false);
+            if (job.Day != pending)
+                return true;
+            var result = await job.Work.WaitAsync(cancellation) ??
+                await Logs.ReadCollectionAsync(config.Epoch, pending, zone, cancellation);
+            return result?.Collector == config.Node;
+        }
+        catch (Exception error) when (error is PeerFailure or IOException or UnauthorizedAccessException or JsonException)
+        {
+            return true;
+        }
     }
 
     private async Task StopLogCollectionAsync()

@@ -2,13 +2,14 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Mango.Logging;
 
 internal sealed partial class LogStore
 {
     public async Task<LogPage> ReadPageAsync(LogEpoch epoch, LogWindow window, Guid node, long after,
-        CancellationToken cancellation, bool rawOnly = false)
+        CancellationToken cancellation, bool rawOnly = false, int pageSize = PageSize)
     {
         await disk.WaitAsync(cancellation);
         try
@@ -19,14 +20,14 @@ internal sealed partial class LogStore
             var limit = rawOnly ? config.Policy.RawDays : Math.Max(config.Policy.RawDays, config.Policy.AggregateDays);
             if (window.End < clock.GetUtcNow().AddDays(-limit))
                 return new(LogCoverage.BeyondRetention, [], after, false, shortened);
-            IEnumerable<LogEntry> Select(string partition) => ReadPartition(partition, after)
-                .Where(entry => entry.Node == node && entry.At >= window.Start && entry.At < window.End).Take(PageSize + 1);
+            IEnumerable<LogEntry> Select(string partition) => ReadPartition(partition, after, pageSize > PageSize ? ReadViewSegment : null)
+                .Where(entry => entry.Node == node && entry.At >= window.Start && entry.At < window.End).Take(pageSize + 1);
             var entries = UtcDays(window).SelectMany(day =>
                     (local ? Select(Partition(day, true, node)) : []).Concat(rawOnly ? [] : Select(Partition(day, false, node))))
-                .DistinctBy(entry => entry.Sequence).OrderBy(entry => entry.Sequence).Take(PageSize + 1).ToArray();
-            var more = entries.Length > PageSize;
+                .DistinctBy(entry => entry.Sequence).OrderBy(entry => entry.Sequence).Take(pageSize + 1).ToArray();
+            var more = entries.Length > pageSize;
             if (more)
-                entries = entries[..PageSize];
+                entries = entries[..pageSize];
             RequireEpoch(epoch);
             var coverage = local && config.Policy.Mode == RequestLogMode.Off ? LogCoverage.Off :
                 entries.Length == 0 && after == 0 && window.End < clock.GetUtcNow().AddDays(-config.Policy.RawDays)
@@ -223,12 +224,28 @@ internal sealed partial class LogStore
             (Sequence: long.TryParse(Path.GetFileName(path), NumberStyles.None, CultureInfo.InvariantCulture, out var seq) ? seq : 0, Path: path))
         .Where(item => item.Sequence > 0).OrderBy(item => item.Sequence).ToArray();
 
-    private static IEnumerable<LogEntry> ReadPartition(string partition, long after)
+    private IEnumerable<LogEntry> ReadViewSegment(string segment)
+    {
+        var file = new FileInfo(Path.Combine(segment, "events.ndjson"));
+        if (!file.Exists || file.Length is 0 or > 2 * SegmentBytes)
+            return ReadSegment(segment);
+        if (viewSegments.TryGetValue(segment, out ViewSegment? known) && known is not null &&
+            known.Length == file.Length && known.Changed == file.LastWriteTimeUtc)
+            return known.Entries;
+        var entries = ReadSegment(segment).ToArray();
+        viewSegments.Set(segment, new ViewSegment(file.Length, file.LastWriteTimeUtc, entries),
+            new MemoryCacheEntryOptions { Size = file.Length, SlidingExpiration = TimeSpan.FromMinutes(10) });
+        return entries;
+    }
+
+    private sealed record ViewSegment(long Length, DateTime Changed, LogEntry[] Entries);
+
+    private static IEnumerable<LogEntry> ReadPartition(string partition, long after, Func<string, IEnumerable<LogEntry>>? read = null)
     {
         var segments = Segments(partition);
         var start = Math.Max(0, Array.FindLastIndex(segments, item => item.Sequence <= after));
         for (var i = start; i < segments.Length; i++)
-            foreach (var entry in ReadSegment(segments[i].Path))
+            foreach (var entry in (read ?? ReadSegment)(segments[i].Path))
                 if (entry.Sequence > after)
                     yield return entry;
     }
