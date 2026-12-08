@@ -4,6 +4,7 @@ using System.Net;
 using System.Text.Json;
 using Mango.Host;
 using Mango.Peers;
+using Mango.Providers;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -249,9 +250,12 @@ internal static partial class PeerChecks
         var calls = new ConcurrentDictionary<string, TaskCompletionSource<string>>(StringComparer.Ordinal);
         var holds = new ConcurrentDictionary<string, TaskCompletionSource>(StringComparer.Ordinal);
         await using var slowProvider = await StartAliasProviderAsync(slowId, 200_000, false, "drawing", calls, holds, benchmarkRate: 33.5);
-        await using var fastProvider = await StartAliasProviderAsync(fastId, 262_144, false, "drawing", calls, holds, benchmarkRate: 379.5);
+        var nativeBusy = false;
+        var providerTime = new ProviderRecoveryChecks.MaintenanceClock();
+        await using var fastProvider = await StartAliasProviderAsync(fastId, 262_144, false, "drawing", calls, holds,
+            benchmarkRate: 379.5, providerBusy: () => Volatile.Read(ref nativeBusy));
         await using var slow = await Host.StartAsync(Path.Combine(root, slowId), status, Port(address), benchmarkFixtures: true);
-        await using var fast = await Host.StartAsync(Path.Combine(root, fastId), status, Port(address), benchmarkFixtures: true);
+        await using var fast = await Host.StartAsync(Path.Combine(root, fastId), status, Port(address), benchmarkFixtures: true, providerTime: providerTime);
         var created = await Local(http, slow, "network/create", new { name = slowId, password = Password, benchmarkPolicy = BenchmarkPolicy.Never });
         await Local(http, fast, "network/join", new JoinNetworkRequest(fastId, slow.TailAddress,
             created.GetProperty("identity").GetProperty("id").GetGuid(), Password, BenchmarkPolicy.Never));
@@ -291,6 +295,24 @@ internal static partial class PeerChecks
         Check(await Chat([new { role = "user", content = "independent again" }]) == fastId,
             "unrelated calls with the same credential return to the fastest idle worker");
 
+        var fastNode = fast.Network.Snapshot.Self!.Id;
+        bool ReportsBusy(bool busy) => slow.Network.Snapshot.Records.Catalogs.Any(catalog => catalog.Node == fastNode &&
+            catalog.Models.Any(model => model.EffectiveAlias == alias && model.Busy == busy));
+        for (var cycle = 0; cycle < 2; cycle++)
+        {
+            await Eventually(() => ReportsBusy(false), "the fast worker has published its available slot");
+            Volatile.Write(ref nativeBusy, true);
+            await Local(http, fast, "providers/refresh", new { }, expected: 204);
+            await Eventually(() => ReportsBusy(true), "the ingress records the provider's busy observation");
+            Check(await Chat([new { role = "user", content = $"native busy {cycle}" }]) == slowId,
+                "a fresh native busy result routes to the slower worker");
+            Volatile.Write(ref nativeBusy, false);
+            providerTime.Advance(ProviderLimits.RefreshCoalesceInterval);
+            Check(await Chat([new { role = "user", content = $"native now free {cycle}" }]) == fastId,
+                "the next route probe recovers the fastest worker from stale native occupancy");
+            providerTime.Advance(ProviderLimits.RefreshCoalesceInterval);
+        }
+
         async Task<string> Chat(object[] messages, string? session = null, int maxTokens = 16)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, slow.LocalAddress + "/v1/chat/completions")
@@ -317,7 +339,7 @@ internal static partial class PeerChecks
 
     private static async Task<WebApplication> StartAliasProviderAsync(string native, int context, bool vision, string image,
         ConcurrentDictionary<string, TaskCompletionSource<string>> calls, ConcurrentDictionary<string, TaskCompletionSource> holds,
-        string? instanceId = null, Func<string, object?>? usage = null, double? benchmarkRate = null)
+        string? instanceId = null, Func<string, object?>? usage = null, double? benchmarkRate = null, Func<bool>? providerBusy = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -327,7 +349,8 @@ internal static partial class PeerChecks
         {
             key = id, type, input_modalities = modalities, media_tokens_per_item = vision ? 512 : (int?)null,
             client_tools = !vision,
-            loaded_instances = new[] { new { id = id == native ? instanceId ?? id : id, config = new { context_length = context, parallel = 1 } } }
+            loaded_instances = new[] { new { id = id == native ? instanceId ?? id : id, busy = providerBusy?.Invoke() ?? false,
+                config = new { context_length = context, parallel = 1 } } }
         };
         app.MapGet("/api/v1/models", () => new { models = vision
             ? new[] { Row(native, "llm", ["text", "image"]), Row(image, "image", ["text"]) }

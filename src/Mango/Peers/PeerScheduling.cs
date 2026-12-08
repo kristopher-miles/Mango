@@ -445,12 +445,13 @@ internal sealed partial class PeerNetwork
             return choices;
         var current = Snapshot;
         var here = current.Self?.Id ?? Guid.Empty;
-        var probes = choices.OrderByDescending(choice => choice.VerifiedFit).GroupBy(choice => choice.Node)
+        var probes = choices.OrderBy(choice => choice.ContextTooSmall).ThenByDescending(choice => choice.VerifiedFit)
+            .ThenByDescending(choice => choice.GenerationTokensPerSecond).GroupBy(choice => choice.Node)
             .Select(group => group.First()).Take(4);
         var states = await Task.WhenAll(probes.Select(async choice =>
         {
             if (choice.Node == here)
-                return (choice.Node, choice.Deployment, State: LocalPlacementState(shape, choice.Deployment));
+                return (choice.Node, choice.Deployment, State: await LocalPlacementStateAsync(shape, choice.Deployment, cancellation));
             Interlocked.Increment(ref placementChecks);
             var reply = current.Nodes.TryGetValue(choice.Node, out var peer) && !peer.Removed
                 ? await SendAsync<PlacementCheckReply>(current, peer, "inference/eligible", new PlacementCheck(key, choice.Deployment, shape, Routing: true),
@@ -461,7 +462,8 @@ internal sealed partial class PeerNetwork
         return choices.Where(choice => live.GetValueOrDefault((choice.Node, choice.Deployment))?.Eligible != false)
             .Select(choice => live.GetValueOrDefault((choice.Node, choice.Deployment)) is { Eligible: true } state
             ? choice with { Busy = state.Busy ?? choice.Busy, Displaces = state.Displaces ?? choice.Displaces,
-                NodeBusy = state.NodeBusy ?? choice.NodeBusy, ContextTooSmall = state.ContextTooSmall ?? choice.ContextTooSmall } : choice).ToArray();
+                NodeBusy = state.NodeBusy ?? choice.NodeBusy, ContextTooSmall = state.ContextTooSmall ?? choice.ContextTooSmall,
+                Loaded = state.Loaded ?? choice.Loaded, Epoch = state.Loaded.HasValue ? state.PlacementEpoch : choice.Epoch } : choice).ToArray();
     }
 
     private async Task<AttemptReply> SubmitLocalAsync(Guid origin, AttemptTicket ticket, InferenceRequest payload,

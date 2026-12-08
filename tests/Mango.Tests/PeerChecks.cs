@@ -693,7 +693,7 @@ internal static partial class PeerChecks
         public string Session { get; } = session;
 
         public static async Task<Host> StartAsync(string directory, TailnetStatus tailnet, int port, MangoRelease? release = null,
-            TimeProvider? time = null, HttpMessageHandler? peerHandler = null, bool benchmarkFixtures = false)
+            TimeProvider? time = null, HttpMessageHandler? peerHandler = null, bool benchmarkFixtures = false, TimeProvider? providerTime = null)
         {
             Directory.CreateDirectory(directory);
             var settings = new SnapshotFile<LocalSettings>(Path.Combine(directory, "local-settings.json"), LocalSettings.Validate);
@@ -703,7 +703,7 @@ internal static partial class PeerChecks
                 (_, at) => new(at, ram, ram, 0, 0, [], "Fixture", [], true, null), clock: time) : null;
             if (resources is not null)
                 await resources.InitializeAsync();
-            var providers = new ProviderCatalog(directory, resources);
+            var providers = new ProviderCatalog(directory, resources, providerTime);
             await providers.InitializeAsync();
             var peers = new PeerNetwork(directory, port, providers, settings, _ => Task.FromResult(tailnet), time, release,
                 peerHandler: peerHandler);

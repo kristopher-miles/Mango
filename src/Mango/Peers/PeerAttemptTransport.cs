@@ -10,7 +10,7 @@ namespace Mango.Peers;
 
 internal sealed record PlacementCheck(Guid? Key, string Deployment, InferenceShape Shape, bool Routing = false);
 internal sealed record PlacementCheckReply(bool Eligible, bool? Busy = null, bool? Displaces = null, bool? NodeBusy = null,
-    bool? ContextTooSmall = null);
+    bool? ContextTooSmall = null, bool? Loaded = null, string? PlacementEpoch = null);
 internal sealed record AttemptControl(Guid Attempt, int? FenceMilliseconds, string ServingEpoch);
 internal sealed record RouteAdvice(Guid Request, Guid Suggested);
 
@@ -78,7 +78,7 @@ internal sealed partial class PeerNetwork
     {
         foreach (var operation in Enum.GetValues<InferenceOperation>())
             routes.MapPost($"/inference/{operation}", (HttpContext context) => ReceiveAttemptAsync(operation, context));
-        routes.MapPost("/inference/eligible", (PlacementCheck input) => CheckPlacement(input));
+        routes.MapPost("/inference/eligible", (PlacementCheck input, CancellationToken cancellation) => CheckPlacementAsync(input, cancellation));
         routes.MapPost("/inference/control", async (AttemptControl input, HttpContext context) =>
         {
             if (input.Attempt == Guid.Empty || input.FenceMilliseconds is < 0 or > MaxQueueMilliseconds)
@@ -98,22 +98,31 @@ internal sealed partial class PeerNetwork
 
     private static Guid AuthenticatedNode(HttpContext context) => ((PeerAuthentication)context.Items[typeof(PeerAuthentication)]!).Node;
 
-    private PlacementCheckReply CheckPlacement(PlacementCheck check)
+    private async Task<PlacementCheckReply> CheckPlacementAsync(PlacementCheck check, CancellationToken cancellation)
     {
         if (!Ready || check.Shape is not { Valid: true } || check.Key == Guid.Empty || check.Deployment is not { Length: > 0 and <= 128 })
             return new(false);
         using var lease = AcquireLease(check.Key ?? Guid.Empty, null, check.Shape.Operation, out _, forwarded: true);
         return lease is null || !AllowsMedia(lease.Access, check.Shape) ? new(false) :
-            LocalPlacementState(check.Shape, check.Deployment);
+            await LocalPlacementStateAsync(check.Shape, check.Deployment, cancellation);
     }
 
-    private PlacementCheckReply LocalPlacementState(InferenceShape shape, string deployment)
+    private async Task<PlacementCheckReply> LocalPlacementStateAsync(InferenceShape shape, string deployment, CancellationToken cancellation)
     {
         if (serving.Draining || providers.Placement(shape, deployment) is not { } placement)
             return new(false);
+        if (placement.Model is { Busy: false, Instance.Busy: true } && providers.Resources?.BenchmarkOccupiesSlot != true &&
+            !serving.HasConflictingWork(placement))
+        {
+            await providers.RefreshRoutingOccupancyAsync(placement.Model, cancellation);
+            if (serving.Draining || providers.Placement(shape, deployment) is not { } updated)
+                return new(false);
+            placement = updated;
+        }
         return new(true, providers.Resources?.BenchmarkOccupiesSlot == true || placement.Model.Busy || placement.Model.Instance?.Busy == true || serving.HasConflictingWork(placement),
             providers.WouldDisplace(placement), serving.Counts.Running > 0 || providers.View.Models.Any(model => model.Busy || model.Instance?.Busy == true),
-            shape.OutputExceedsContext(placement.Model.ContextSource, placement.Model.Context));
+            shape.OutputExceedsContext(placement.Model.ContextSource, placement.Model.Context), placement.Model.Instance is not null,
+            placement.Model.PlacementEpoch);
     }
 
     private static bool AllowsMedia(InferenceAccess access, InferenceShape shape) =>

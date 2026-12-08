@@ -78,6 +78,8 @@ For independent cold requests, prefer idle nodes, then usable provider slots on 
 
 **ROUTE-05 — C, Q05.** Probe likely destinations when requests arrive. If none are known, use bounded full-network discovery with a shared cooldown initially set to ten seconds. Coalesce simultaneous discoveries. Avoid a continuously probed live map and send the body only to the selected serving node. Check current authorization, queue, provider, and applicable load constraints there.
 
+When the provider inventory alone marks a worker busy, recheck provider occupancy on demand within the placement probe budget. Coalesce checks per endpoint. Use the resulting load state and instance identity for routing and conversation affinity, and retain the last observation when the provider cannot be checked promptly.
+
 **ROUTE-06 — P, Q18/Q21.** Retain useful residents and reserve an admitted scarce request's next start. Stop conflicting backfill when it would postpone that reservation. Use MOVE-01 and MEMORY-07 for residency switches.
 
 **ROUTE-07 — I.** Routing must terminate. Track attempted destinations and request deadlines, reject loops, use retry backoff, and retain FIFO age during a legitimate reroute without trusting client-supplied timestamps. FIFO is defined by admission order for equal contenders at the serving node, not a perfectly synchronized global arrival clock.

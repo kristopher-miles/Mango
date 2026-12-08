@@ -65,6 +65,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
     private sealed record ReachabilityRetry(Uri Address, long CheckedAt, TimeSpan Delay);
     private readonly ConcurrentDictionary<Guid, ProviderAdapter> adapters = [];
     private readonly Dictionary<Guid, Observation> observations = [];
+    private readonly Dictionary<Guid, long> routingRefreshes = [];
     private readonly Dictionary<Guid, (CancellationTokenSource Stop, Task Work)> watchers = [];
     private readonly ConcurrentDictionary<string, Guid> uncertainModels = new();
     private CatalogView view = new([], [], null, null);
@@ -286,6 +287,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
             adapters.TryRemove(id, out _);
             reachabilityRetries.TryRemove(id, out _);
             observations.Remove(id);
+            routingRefreshes.Remove(id);
             await StopWatchAsync(id);
             Publish();
         }
@@ -304,6 +306,32 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                     await RefreshOneAsync(endpoint.Id, cancellation);
         }
         finally { ReleaseOperation(); }
+    }
+
+    internal async Task RefreshRoutingOccupancyAsync(Deployment model, CancellationToken cancellation)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(TimeSpan.FromMilliseconds(400));
+        try
+        {
+            await operation.WaitAsync(deadline.Token);
+            try
+            {
+                if (View.Models.FirstOrDefault(item => item.Id == model.Id) is not { Busy: false, Instance.Busy: true })
+                    return;
+                var now = clock.GetTimestamp();
+                if (routingRefreshes.TryGetValue(model.EndpointId, out var previous) &&
+                    clock.GetElapsedTime(previous, now) < ProviderLimits.RefreshCoalesceInterval)
+                    return;
+                routingRefreshes[model.EndpointId] = now;
+                await RefreshOneAsync(model.EndpointId, deadline.Token);
+            }
+            finally { ReleaseOperation(); }
+        }
+        catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && deadline.IsCancellationRequested)
+        {
+            SignalRefresh(model.EndpointId);
+        }
     }
 
     public async Task EditAsync(ModelUpdate input, CancellationToken cancellation, bool automatic = false)
