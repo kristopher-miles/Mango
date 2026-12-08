@@ -5,6 +5,10 @@ const networkForms = Object.fromEntries(["discover", "join", "create", "unlock",
 const networkPairing = document.querySelector("#network-pairing");
 const networkLoginCode = document.querySelector("#network-login-code");
 const networkScopes = { ...operationNames, imageInput: "Image input", audioInput: "Audio input" };
+const networkScopeGlyphs = { chat: "chat", embeddings: "embeddings", images: "image", transcription: "mic",
+  speech: "speaker", systemOne: "bolt", imageInput: "eye", audioInput: "audio" };
+const networkKeyHistory = document.querySelector("#network-show-revoked");
+const networkIssueToggle = document.querySelector("#network-issue-toggle");
 const networkSecretPanel = document.querySelector("#network-secret");
 const networkSecret = document.querySelector("#network-secret-value");
 const networkDownload = document.querySelector("#network-download");
@@ -13,10 +17,15 @@ let memberNames = new Map();
 
 for (const choice of document.querySelectorAll("[data-benchmark-choice], [data-role-choice]")) choice.addEventListener("change", () => choice.dataset.changed = "true");
 for (const [value, text] of Object.entries(networkScopes)) {
-  const label = element("label", null, "checkbox"), input = element("input");
-  Object.assign(input, { type: "checkbox", name: "scopes", value });
-  label.append(input, text); document.querySelector("#network-scopes").append(label);
+  const label = element("label"), input = element("input");
+  Object.assign(input, { type: "checkbox", name: "scopes", value, defaultChecked: true });
+  label.append(glyph(networkScopeGlyphs[value]), element("span", text), input);
+  document.querySelector("#network-scopes").append(label);
 }
+networkKeyHistory.addEventListener("click", () => {
+  networkKeyHistory.setAttribute("aria-pressed", String(networkKeyHistory.getAttribute("aria-pressed") !== "true"));
+  renderNetworkKeys(networkView?.keys);
+});
 function showNetworkSecret(value, title, label, download = false) {
   networkSecret.value = value;
   document.querySelector("#network-secret-title").textContent = title;
@@ -144,18 +153,63 @@ document.querySelector("#admin-lock").addEventListener("click", async () => {
 });
 setInterval(renderAdministration, 60000);
 
-function renderNetworkLists(network) {
-  networkList("keys", (network.keys || []).map(key => {
-    const row = element("li");
-    row.append(element("strong", key.name), element("p", `${key.scopes.map(scope => networkScopes[scope]).join(", ")} · ${key.priority} priority · ${key.revoked ? "Revoked" : key.expiresAt ? `Expires ${timeLabel(key.expiresAt)}` : "Never expires"}`, "muted"));
-    if (!key.revoked) {
-      const revoke = action("Revoke", event => networkAction(event.currentTarget, async () => {
-        const result = await api(`network/keys/${key.id}`, null, "DELETE"); await loadNetwork(); return showDelivery(result);
-      }, document.querySelector("#key-feedback")));
-      revoke.disabled = !administration.token; revoke.dataset.action = `revoke:${key.id}`; row.append(revoke);
+function renderNetworkKeys(keys = []) {
+  const revoked = networkKeyHistory.getAttribute("aria-pressed") === "true";
+  networkKeyHistory.title = revoked ? "Show inference keys" : "Show revoked keys";
+  document.querySelector("#network-keys-title").textContent = revoked ? "Revoked keys" : "Inference keys";
+  document.querySelector("#network-key-date-label").textContent = revoked ? "Revoked" : "Expires";
+  const visible = keys.filter(key => Boolean(key.revoked) === revoked);
+  const empty = document.querySelector("#network-keys-empty");
+  empty.textContent = visible.length ? "" : revoked ? "No revoked keys." : "No inference keys.";
+  empty.hidden = !!visible.length;
+  networkList("keys", visible.map(key => {
+    const row = element("li", null, "key-columns"), name = element("strong", key.name, "key-name");
+    name.title = key.name;
+    const scopes = element("span", null, "key-scope-glyphs");
+    scopes.append(...key.scopes.map(scope => glyph(networkScopeGlyphs[scope], networkScopes[scope])));
+    const priority = element("span", key.priority, "key-priority");
+    priority.append(element("span", " priority", "sr-only"));
+    const timestamp = revoked ? key.revokedAt : key.expiresAt;
+    const date = element("span", null, "key-date");
+    const shownDate = timestamp ? element("time", new Date(timestamp).toLocaleDateString()) : element("span", revoked ? "—" : "Never");
+    date.title = revoked ? "Revocation date unavailable" : "Never expires";
+    if (timestamp) {
+      shownDate.dateTime = timestamp;
+      date.title = revoked ? `Revoked ${shownDate.textContent}` : `Expires ${timeLabel(timestamp)}`;
+    }
+    shownDate.setAttribute("aria-hidden", "true");
+    date.append(shownDate, element("span", date.title, "sr-only"));
+    row.append(name, scopes, priority, date);
+    if (revoked) {
+      const mark = element("span", null, "key-revoked");
+      mark.append(glyph("key-off", "Revoked"));
+      row.append(mark);
+    } else {
+      const revoke = action(null, event => {
+        const button = event.currentTarget;
+        if (!confirm(`Revoke the inference key “${key.name}”?`)) return;
+        const hadFocus = document.activeElement === button;
+        void networkAction(button, async () => {
+          const result = await api(`network/keys/${key.id}`, null, "DELETE");
+          await loadNetwork();
+          if (hadFocus && document.activeElement === document.body) networkKeyHistory.focus();
+          return showDelivery(result);
+        }, document.querySelector("#key-feedback"));
+      });
+      revoke.className = "quiet icon-control key-revoke";
+      revoke.disabled = !administration.token;
+      revoke.title = revoke.disabled ? `Unlock administration to revoke ${key.name}` : `Revoke ${key.name}`;
+      revoke.setAttribute("aria-label", `Revoke ${key.name}`);
+      revoke.dataset.action = `revoke:${key.id}`;
+      revoke.append(glyph("key-off"));
+      row.append(revoke);
     }
     return row;
   }));
+}
+
+function renderNetworkLists(network) {
+  renderNetworkKeys(network.keys);
   const nodes = network.localNode ? [network.localNode, ...network.nodes] : [];
   memberNames = new Map(nodes.map(node => [node.id, node.name]));
   networkList("models", nodes.map(node => {
@@ -263,12 +317,22 @@ networkForm("unlock", "admin-feedback", async fields => {
   document.querySelector("#admin-dialog").close();
   await Promise.allSettled([loadNetwork(), loadLogs()]); return "Administration unlocked.";
 });
-networkForms.issue.elements.expiry.addEventListener("change", event => {
-  const dated = event.target.value === "date"; document.querySelector("#network-expiry").hidden = !dated; networkForms.issue.elements.expiresAt.required = dated;
-});
+function renderKeyExpiry() {
+  const fields = networkForms.issue.elements, dated = fields.expiry.value === "date";
+  document.querySelector("#network-expiry").hidden = !dated;
+  fields.expiresAt.required = dated;
+}
+networkForms.issue.elements.expiry.addEventListener("change", renderKeyExpiry);
 networkForm("issue", "key-feedback", async (values, fields) => {
-  const result = await api("network/keys", { name: values.name, priority: values.priority, scopes: fields.getAll("scopes"),
+  const scopes = fields.getAll("scopes");
+  if (!scopes.some(scope => Object.hasOwn(operationNames, scope))) throw new Error("Select at least one inference operation.");
+  const result = await api("network/keys", { name: values.name, priority: values.priority, scopes,
     neverExpires: values.expiry === "never", expiresAt: values.expiry === "date" ? new Date(values.expiresAt).toISOString() : null }, "POST");
+  networkForms.issue.reset();
+  renderKeyExpiry();
+  networkForms.issue.hidden = true;
+  networkIssueToggle.setAttribute("aria-expanded", "false");
+  networkIssueToggle.focus();
   showNetworkSecret(result.secret, "Your inference key", "Copy this key now. Mango cannot display the secret again.");
   await loadNetwork(); return showDelivery(result.delivery);
 });

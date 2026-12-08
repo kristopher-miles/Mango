@@ -342,6 +342,14 @@ internal static partial class PeerChecks
             var stale = await File.ReadAllBytesAsync(diskPath);
             await Local(http, first, $"network/keys/{keyId}", admin: firstAdmin, method: HttpMethod.Delete);
             await Request(http, HttpMethod.Get, second.LocalAddress + "/v1/models", key, expected: 401);
+            var displayedKeys = (await Local(http, second, "network")).GetProperty("keys").EnumerateArray().ToArray();
+            var revokedKey = displayedKeys.Single(item => item.GetProperty("id").GetGuid() == keyId);
+            Check(revokedKey.GetProperty("revokedAt").GetDateTimeOffset().ToUnixTimeMilliseconds() ==
+                first.Network.Snapshot.Keys[keyId].Revision.Time, "revoked keys display the replicated revocation date, including existing records");
+            var issuedId = issuedWithPeer.GetProperty("key").GetProperty("id").GetGuid();
+            var displayedActiveKey = displayedKeys.Single(item => item.GetProperty("id").GetGuid() == issuedId);
+            Check(!displayedActiveKey.TryGetProperty("revokedAt", out var activeRevocation) || activeRevocation.ValueKind == JsonValueKind.Null,
+                "active keys have no revocation date");
             await second.DisposeAsync();
             await File.WriteAllBytesAsync(diskPath, stale);
             second = await Host.StartAsync(secondPath, status, secondPort);

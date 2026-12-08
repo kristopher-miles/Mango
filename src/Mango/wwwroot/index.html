@@ -208,32 +208,58 @@
           </form><p id="queue-feedback" class="field-status" role="status"></p></section></section>
 </div>
 <div class="settings-layout" data-group-page="network/keys" hidden>
-<section data-page="network/keys" class="page " hidden><section class="panel"><h2>Inference keys</h2><p id="network-key-policy" class="muted"></p><ul id="network-keys" class="work-list"></ul><button type="button" class="quiet" data-reveal="network-issue" aria-controls="network-issue" aria-expanded="false">Issue a key</button><form id="network-issue" hidden><button type="button" class="quiet inline-unlock" data-admin-unlock hidden>Unlock network administration</button>
+<section data-page="network/keys" class="page" hidden><section class="panel key-panel">
+          <header class="key-heading">
+            <h2 id="network-keys-title">Inference keys</h2>
+            <div class="key-controls">
+              <button id="network-issue-toggle" type="button" class="secondary" data-reveal="network-issue" aria-controls="network-issue" aria-expanded="false"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#add"></use></svg>Issue a key</button>
+              <button id="network-show-revoked" type="button" class="quiet icon-control" aria-label="Revoked keys" title="Show revoked keys" aria-controls="network-keys" aria-pressed="false"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#key-off"></use></svg></button>
+            </div>
+          </header>
+          <p id="network-key-policy" class="muted"></p>
+          <form id="network-issue" hidden aria-labelledby="network-issue-toggle">
+            <button type="button" class="quiet inline-unlock" data-admin-unlock hidden>Unlock network administration</button>
             <fieldset>
-              <legend>Issue a key</legend>
               <div class="inputs">
                 <label>Display name<input name="name" type="text" maxlength="120" required></label>
                 <label>Priority<select name="priority" required><option value="low">Low</option><option value="normal" selected>Normal</option><option value="high">High</option></select></label>
-                <label>Expiry<select name="expiry" required><option value="">Choose expiry</option><option value="never">Never expire</option><option value="date">Expire at a date</option></select></label>
+                <label>Expiry<select name="expiry" required><option value="">Choose expiry</option><option value="never">Never expires</option><option value="date">Set an expiry date</option></select></label>
                 <label id="network-expiry" hidden>Expiry date and time<input name="expiresAt" type="datetime-local"></label>
               </div>
-              <div class="role-options" id="network-scopes"></div>
+              <fieldset class="key-permissions">
+                <legend>Permissions</legend>
+                <div id="network-scopes"></div>
+              </fieldset>
               <button type="submit">Issue key</button>
             </fieldset>
-          </form><p id="key-feedback" class="field-status" role="status"></p></section></section>
-<section data-page="network/public" class="page " hidden><section class="panel settings-panel"><h2>Public HTTPS access</h2><p class="scope-label">This computer</p><p id="public-state"></p><p class="muted">An HTTPS reverse proxy or Tailscale Funnel can expose this inference-only upstream. A permitted inference key is still required.</p><form id="public-form">
+          </form>
+          <p id="key-feedback" class="field-status" role="status"></p>
+          <div class="key-list" role="region" aria-labelledby="network-keys-title" tabindex="0">
+            <div class="key-columns key-labels" aria-hidden="true"><span>Name</span><span>Permissions</span><span>Priority</span><span id="network-key-date-label">Expires</span><span></span></div>
+            <ul id="network-keys" role="list"></ul>
+          </div>
+          <p id="network-keys-empty" class="muted" role="status" hidden></p>
+        </section></section>
+<section data-page="network/public" class="page" hidden><section class="panel settings-panel public-access">
+          <h2>Public HTTPS access</h2><p class="scope-label">This computer</p>
+          <p class="muted">Use an HTTPS reverse proxy or Tailscale Funnel to expose this upstream. Requests require a permitted inference key.</p>
+          <form id="public-form">
           <fieldset>
-            <legend>Local public ingress</legend>
-            <label class="checkbox"><input name="enabled" type="checkbox"> Enable the inference-only upstream</label>
-            <button type="button" class="quiet" data-reveal="public-connection-fields" aria-controls="public-connection-fields" aria-expanded="false">Connection settings</button>
+            <legend class="sr-only">Local public ingress</legend>
+            <div class="public-upstream">
+              <label class="switch">Enable inference upstream<input name="enabled" type="checkbox" aria-describedby="public-state"></label>
+              <p id="public-state"></p>
+            </div>
+            <div class="actions">
+              <button type="button" class="secondary" data-reveal="public-connection-fields" aria-controls="public-connection-fields" aria-expanded="false">Connection settings</button>
+              <button id="public-check" type="button" class="quiet" disabled>Check HTTPS</button>
+            </div>
             <div id="public-connection-fields" hidden><div class="inputs">
               <label>Loopback upstream port<input name="port" type="number" min="1024" max="65535" required></label>
               <label>HTTPS origin for a reachability check<input name="httpsOrigin" type="url" maxlength="512" placeholder="https://mango.example.com"></label>
               <label>Trusted proxy IPv4 address, optional<input name="trustedProxy" type="text" maxlength="45" aria-describedby="proxy-source-hint" placeholder="127.0.0.1"></label>
             </div>
             <p id="proxy-source-hint" class="muted">Use this field only when the proxy overwrites X-Forwarded-For with a single observed client IP. Leave it blank for Funnel.</p></div>
-            <div class="actions">
-              <button id="public-check" type="button" class="secondary" disabled>Check HTTPS from this node</button></div>
           </fieldset>
         </form><p id="public-feedback" class="field-status" role="status"></p></section></section>
 </div>

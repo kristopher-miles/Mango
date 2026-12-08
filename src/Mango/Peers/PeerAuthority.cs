@@ -24,7 +24,7 @@ internal sealed record ResetRequest(bool Confirm, string? NewPassword);
 internal sealed record KeyIssueRequest(string? Name, InferenceScope[]? Scopes, KeyPriority? Priority, bool? NeverExpires,
     DateTimeOffset? ExpiresAt);
 internal sealed record KeyDisplay(Guid Id, string Name, InferenceScope[] Scopes, KeyPriority Priority, DateTimeOffset? ExpiresAt,
-    Guid CreatedBy, bool Revoked);
+    Guid CreatedBy, bool Revoked, DateTimeOffset? RevokedAt);
 
 internal sealed partial class PeerNetwork
 {
@@ -574,7 +574,8 @@ internal sealed partial class PeerNetwork
     }
 
     private static KeyDisplay KeyView(InferenceKey key) =>
-        new(key.Id, key.Name, key.Scopes, key.Priority, key.ExpiresAt, key.CreatedBy, key.Revoked);
+        new(key.Id, key.Name, key.Scopes, key.Priority, key.ExpiresAt, key.CreatedBy, key.Revoked,
+            key.Revoked ? DateTimeOffset.FromUnixTimeMilliseconds(key.Revision.Time) : null);
 }
 
 internal sealed class AttemptBudget(int totalLimit, int sourceLimit, int sourceCapacity)
