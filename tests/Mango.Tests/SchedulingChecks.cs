@@ -22,6 +22,7 @@ internal static class SchedulingChecks
         await MemoryWaitAsync();
         await ColdLoadWithAlternateAsync();
         await ScarcityAsync();
+        await WarmWaitAsync();
         await ChangedScarcityAsync(changeCatalog: true);
         await ChangedScarcityAsync(changeCatalog: false);
         await CancellationAsync();
@@ -199,6 +200,26 @@ internal static class SchedulingChecks
         await Task.WhenAll(high, low, backfill, independent).WaitAsync(Timeout);
     }
 
+    private static async Task WarmWaitAsync()
+    {
+        var clock = new ProviderRecoveryChecks.MaintenanceClock();
+        var backend = new Backend();
+        await using var queue = new ServingQueue(backend, clock);
+        var now = clock.GetUtcNow();
+        var running = queue.SubmitAsync(await Work("running on warm worker", "small", arrived: now, expires: now.AddSeconds(20)), default);
+        await backend.Started("running on warm worker");
+        var work = await Work("warm continuation", "small", arrived: now, expires: now.AddSeconds(20), tryOtherHost: true, preferUntil: now.AddSeconds(5));
+        var waiting = queue.SubmitAsync(work, default);
+        Check(queue.Counts.Waiting == 1, "warm continuation waits briefly on the preferred loaded worker");
+        clock.Advance(TimeSpan.FromSeconds(5));
+        queue.Wake();
+        var result = await waiting.WaitAsync(Timeout);
+        Check(result.Deferred && result.Retryable && !backend.DidStart("warm continuation") && !running.IsCompleted,
+            "warm wait yields when its preference expires without starting a second execution or stopping the running request");
+        backend.Release("running on warm worker");
+        await running.WaitAsync(Timeout);
+    }
+
     private static async Task ChangedScarcityAsync(bool changeCatalog)
     {
         var backend = new Backend();
@@ -273,7 +294,8 @@ internal static class SchedulingChecks
 
     private static async Task<ServingQueue.Work> Work(string name, string alias, KeyPriority priority = KeyPriority.Normal,
         Func<AlternateProbe, CancellationToken, Task<Guid?>>? alternate = null, Action<ServingQueue.Work, Guid>? advise = null,
-        Func<string>? digest = null, DateTimeOffset? arrived = null, DateTimeOffset? expires = null, bool tryOtherHost = false, bool video = false)
+        Func<string>? digest = null, DateTimeOffset? arrived = null, DateTimeOffset? expires = null, bool tryOtherHost = false, bool video = false,
+        DateTimeOffset? preferUntil = null)
     {
         var context = new DefaultHttpContext { TraceIdentifier = name };
         context.Request.ContentType = "application/json";
@@ -285,7 +307,7 @@ internal static class SchedulingChecks
         var payload = await InferenceRequest.ReadAsync(InferenceOperation.Chat, context.Request, default);
         var now = DateTimeOffset.UtcNow;
         var ticket = new AttemptTicket(Guid.NewGuid(), Guid.NewGuid(), Key, alias, arrived ?? now, expires ?? now.AddSeconds(20),
-            null, "test", TryOtherHost: tryOtherHost);
+            null, "test", TryOtherHost: tryOtherHost, PreferUntil: preferUntil);
         return new(Origin, ticket, payload, new(Key, "Fixture", [InferenceScope.Chat], priority, default), context,
             alternate ?? ((_, _) => Task.FromResult<Guid?>(null)), advise ?? ((_, _) => { }), (_, _) => Task.CompletedTask,
             digest ?? (() => "stable"));

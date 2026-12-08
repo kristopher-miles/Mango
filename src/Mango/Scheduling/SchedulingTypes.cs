@@ -13,15 +13,20 @@ internal sealed record AttemptReply(AttemptState State, int Status = 503, string
         (Status is 409 or 422 || Status >= 500);
 }
 
-internal sealed record AlternateProbe(Guid? Key, InferenceShape Shape);
+internal sealed record ContextRejection(Guid Node, string Deployment, string Epoch)
+{
+    public bool Valid => Node != Guid.Empty && Deployment is { Length: > 0 and <= 128 } && Guid.TryParseExact(Epoch, "N", out _);
+}
+
+internal sealed record AlternateProbe(Guid? Key, InferenceShape Shape, ContextRejection[]? ContextRejections = null, bool RequireIdle = true);
 
 internal sealed record AttemptTicket(Guid Request, Guid Attempt, Guid? Key, string Deployment,
     DateTimeOffset Arrived, DateTimeOffset QueueUntil, string? Session, string ServingEpoch, InferenceSource? Source = null,
-    Revision? LogGeneration = null, bool TryOtherHost = false);
+    Revision? LogGeneration = null, bool TryOtherHost = false, DateTimeOffset? PreferUntil = null, ContextRejection[]? ContextRejections = null);
 
 internal sealed record PlacementChoice(Guid Node, string Deployment, string? Epoch, bool Loaded, int Slots,
-    double? PromptMilliseconds, double? CacheSavingsMilliseconds, int Scarcity, string ServingEpoch, bool VerifiedFit,
-    long? Context = null, bool Busy = false, bool Displaces = false);
+    double? PromptMilliseconds, double? GenerationTokensPerSecond, string ServingEpoch, bool VerifiedFit,
+    long? Context = null, bool Busy = false, bool Displaces = false, bool NodeBusy = false, bool ContextTooSmall = false);
 
 internal sealed record AttemptTrace(Guid Attempt, Guid Node, string Deployment, DateTimeOffset Started,
     AttemptState State, int Status, ProviderExecution? Timing = null, string? Reason = null,

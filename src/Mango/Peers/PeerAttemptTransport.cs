@@ -9,7 +9,8 @@ using Mango.Scheduling;
 namespace Mango.Peers;
 
 internal sealed record PlacementCheck(Guid? Key, string Deployment, InferenceShape Shape, bool Routing = false);
-internal sealed record PlacementCheckReply(bool Eligible, bool? Busy = null, bool? Displaces = null);
+internal sealed record PlacementCheckReply(bool Eligible, bool? Busy = null, bool? Displaces = null, bool? NodeBusy = null,
+    bool? ContextTooSmall = null);
 internal sealed record AttemptControl(Guid Attempt, int? FenceMilliseconds, string ServingEpoch);
 internal sealed record RouteAdvice(Guid Request, Guid Suggested);
 
@@ -19,6 +20,7 @@ internal sealed partial class PeerNetwork
     private const string EpochHeader = "Mango-Placement";
     private const string AttemptErrorHeader = "Mango-Attempt-Result";
     private const int MaxQueueMilliseconds = QueuePolicy.MaxWaitSeconds * 1000;
+    private const int WarmWaitMilliseconds = 5000;
 
     private sealed class TrackedSubmission : HttpContent
     {
@@ -60,11 +62,14 @@ internal sealed partial class PeerNetwork
 
     private sealed record ForwardTicket(Guid Request, Guid Attempt, Guid? Key, string Deployment,
         int AgeMilliseconds, int RemainingMilliseconds, string? Session, string ServingEpoch, InferenceSource? Source = null,
-        Revision? LogGeneration = null, bool TryOtherHost = false)
+        Revision? LogGeneration = null, bool TryOtherHost = false, int PreferMilliseconds = 0,
+        ContextRejection[]? ContextRejections = null)
     {
         public bool Valid => Request != Guid.Empty && Attempt != Guid.Empty && Key != Guid.Empty &&
             Deployment is { Length: > 0 and <= 128 } && AgeMilliseconds >= 0 && RemainingMilliseconds > 0 &&
             (long)AgeMilliseconds + RemainingMilliseconds <= MaxQueueMilliseconds &&
+            PreferMilliseconds >= 0 && PreferMilliseconds <= Math.Min(RemainingMilliseconds, WarmWaitMilliseconds) &&
+            (ContextRejections is null || ContextRejections.Length < MaxDestinations && ContextRejections.All(item => item is { Valid: true })) &&
             (Session is null || PeerCredentials.IsSecret(Session)) && Guid.TryParseExact(ServingEpoch, "N", out _) &&
             (Source is null or { Valid: true }) && (LogGeneration is null || PeerValidation.Valid(LogGeneration.Value));
     }
@@ -107,7 +112,8 @@ internal sealed partial class PeerNetwork
         if (serving.Draining || providers.Placement(shape, deployment) is not { } placement)
             return new(false);
         return new(true, providers.Resources?.BenchmarkOccupiesSlot == true || placement.Model.Busy || placement.Model.Instance?.Busy == true || serving.HasConflictingWork(placement),
-            providers.WouldDisplace(placement));
+            providers.WouldDisplace(placement), serving.Counts.Running > 0 || providers.View.Models.Any(model => model.Busy || model.Instance?.Busy == true),
+            shape.OutputExceedsContext(placement.Model.ContextSource, placement.Model.Context));
     }
 
     private static bool AllowsMedia(InferenceAccess access, InferenceShape shape) =>
@@ -147,7 +153,9 @@ internal sealed partial class PeerNetwork
         var allowed = Math.Clamp(QueueWaitSeconds * 1000 - forward.AgeMilliseconds, 0, forward.RemainingMilliseconds);
         var ticket = new AttemptTicket(forward.Request, forward.Attempt, forward.Key, forward.Deployment,
             received.AddMilliseconds(-forward.AgeMilliseconds), received.AddMilliseconds(allowed), forward.Session, schedulingEpoch,
-            forward.Source, forward.LogGeneration, forward.TryOtherHost);
+            forward.Source, forward.LogGeneration, forward.TryOtherHost,
+            forward.PreferMilliseconds > 0 ? received.AddMilliseconds(Math.Min(allowed, forward.PreferMilliseconds)) : null,
+            forward.ContextRejections);
         context.Response.OnStarting(() =>
         {
             if (context.Items[typeof(ServingQueue)] is string epoch)
@@ -222,7 +230,9 @@ internal sealed partial class PeerNetwork
     {
         var metadata = new ForwardTicket(ticket.Request, ticket.Attempt, ticket.Key, ticket.Deployment,
             (int)elapsed.TotalMilliseconds, (int)remaining.TotalMilliseconds, ticket.Session, ticket.ServingEpoch, ticket.Source,
-            ticket.LogGeneration, ticket.TryOtherHost);
+            ticket.LogGeneration, ticket.TryOtherHost, ticket.PreferUntil is { } prefer
+                ? (int)Math.Clamp((prefer - clock.GetUtcNow()).TotalMilliseconds, 0, Math.Min(remaining.TotalMilliseconds, WarmWaitMilliseconds)) : 0,
+            ticket.ContextRejections);
         using var body = new TrackedSubmission(payload.CreateBody());
         var receivedHeaders = false;
         try

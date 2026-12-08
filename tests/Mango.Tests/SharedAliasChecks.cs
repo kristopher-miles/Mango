@@ -15,6 +15,7 @@ internal static partial class PeerChecks
     {
         var status = await Tailnet.ReadAsync(CancellationToken.None);
         await TestSharedAliasAsync(root, status, status.LocalAddresses.First());
+        await TestSharedAliasPrioritiesAsync(root, status, status.LocalAddresses.First());
         Console.WriteLine("Shared alias routing checks passed.");
     }
 
@@ -56,7 +57,11 @@ internal static partial class PeerChecks
         Check(listed.GetProperty("context_size").GetInt32() == 262_144, "a shared alias advertises the largest observed context");
         Check(!catalogue.GetProperty("data").EnumerateArray().Any(item => new[] { legacyInstance, runtimeId }.Contains(item.GetProperty("id").GetString())),
             "the model list uses stable names for both legacy Mango and native UUID instances");
-        var ordinary = await Chat("ordinary text", large);
+        var ordinary = await Request(http, HttpMethod.Post, large.LocalAddress + "/v1/chat/completions", large.Session, new
+        {
+            model = alias, messages = new[] { new { role = "user", content = "ordinary text" } },
+            tools = new[] { new { type = "function", function = new { name = "lookup" } } }
+        });
         Check(Served(ordinary) == smallId && ordinary.GetProperty("model").GetString() == alias,
             "a forwarded legacy instance returns only the requested public alias");
         await Request(http, HttpMethod.Post, large.LocalAddress + "/v1/chat/completions", large.Session, new
@@ -159,32 +164,25 @@ internal static partial class PeerChecks
             model = alias, messages = new[] { new { role = "user", content = "low-priority independent request" } }
         })) == smallId && !drawing.IsCompleted, "a low-priority client uses the free alias host during higher-priority work");
 
-        var beforeDiscovery = (await Local(http, large, "network/scheduling")).GetProperty("discoveryRuns").GetInt32();
-        await Request(http, HttpMethod.Post, large.TailAddress + "/v1/chat/completions", lowKey, new
+        var independentVision = await Request(http, HttpMethod.Post, large.TailAddress + "/v1/chat/completions", lowKey, new
         {
             model = alias,
             messages = new[] { new { role = "user", content = new[] { new { type = "image_url",
                 image_url = new { url = "data:image/png;base64,AAAA" } } } } }
-        }, expected: 503);
-        Check((await Local(http, large, "network/scheduling")).GetProperty("discoveryRuns").GetInt32() == beforeDiscovery + 1,
-            "a definitive priority refusal refreshes an exhausted route even when the tried host is reachable");
+        });
+        Check(Served(independentVision) == largeId && !drawing.IsCompleted,
+            "vision uses an independent loaded deployment while image generation continues");
 
         var queuedFirst = Chat("queued first");
         Check(await Started("queued first") == smallId, "text uses the open host while the image endpoint is active");
-        var queuedSecond = Chat("queued second");
-        await Eventually(() => JsonSerializer.SerializeToElement(small.Network.SchedulingView(), Json)
-            .GetProperty("waiting").GetInt32() == 1, "both text requests stay on the selected host while image work continues");
+        Check(Served(await Chat("queued second")) == largeId && !drawing.IsCompleted,
+            "when both nodes are busy, the second text request uses a free slot on the image host");
         Release("queued first");
-        Check(Served(await queuedFirst) == smallId && Served(await queuedSecond) == smallId &&
-            !drawing.IsCompleted, "both text requests use the open host without disturbing image generation");
-        var waitingLong = Chat(longInput + " while drawing");
-        Check(await Started(longInput + " while drawing") == smallId, "an idle smaller host gets the request before a busy larger worker");
-        await Eventually(() => JsonSerializer.SerializeToElement(large.Network.SchedulingView(), Json)
-            .GetProperty("waiting").GetInt32() == 1,
-            "after a provider context refusal the request waits for its remaining host");
+        Check(Served(await queuedFirst) == smallId && !drawing.IsCompleted, "the first text request completes without disturbing image generation");
+        Check(Served(await Chat(longInput + " while drawing")) == largeId && !drawing.IsCompleted,
+            "the context-fitting deployment can serve a long request while its image deployment is active");
         Release("draw blocker");
         await drawing;
-        Check(Served(await waitingLong) == largeId, "after image work finishes, the pending long request runs on the only fitting host");
         Check(calls.Values.All(call => call.Task.IsCompletedSuccessfully), "all provider calls settle");
 
         // Keep the stale catalog visible at ingress while the other enrolled listener is down.
@@ -242,9 +240,84 @@ internal static partial class PeerChecks
         }
     }
 
+    private static async Task TestSharedAliasPrioritiesAsync(string root, TailnetStatus status, IPAddress address)
+    {
+        const string alias = "benchmark-pool";
+        const string slowId = "slow-chat";
+        const string fastId = "fast-chat";
+        using var http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(18) };
+        var calls = new ConcurrentDictionary<string, TaskCompletionSource<string>>(StringComparer.Ordinal);
+        var holds = new ConcurrentDictionary<string, TaskCompletionSource>(StringComparer.Ordinal);
+        await using var slowProvider = await StartAliasProviderAsync(slowId, 200_000, false, "drawing", calls, holds, benchmarkRate: 33.5);
+        await using var fastProvider = await StartAliasProviderAsync(fastId, 262_144, false, "drawing", calls, holds, benchmarkRate: 379.5);
+        await using var slow = await Host.StartAsync(Path.Combine(root, slowId), status, Port(address), benchmarkFixtures: true);
+        await using var fast = await Host.StartAsync(Path.Combine(root, fastId), status, Port(address), benchmarkFixtures: true);
+        var created = await Local(http, slow, "network/create", new { name = slowId, password = Password, benchmarkPolicy = BenchmarkPolicy.Never });
+        await Local(http, fast, "network/join", new JoinNetworkRequest(fastId, slow.TailAddress,
+            created.GetProperty("identity").GetProperty("id").GetGuid(), Password, BenchmarkPolicy.Never));
+        await RegisterAndBenchmark(slow, slowProvider);
+        await RegisterAndBenchmark(fast, fastProvider);
+        await Eventually(() => slow.Network.Snapshot.Records.Catalogs.SelectMany(catalog => catalog.Models)
+            .Count(model => model.EffectiveAlias == alias && model.Workloads?.Any(work => work.GenerationTokensPerSecond > 0) == true) == 2,
+            "both benchmark rates reach the ingress through Mango's catalog");
+
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        holds["hold fastest worker"] = done;
+        var blocked = Chat([new { role = "user", content = "hold fastest worker" }]);
+        var started = calls.GetOrAdd("hold fastest worker", _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
+        var history = Enumerable.Range(0, 40).Select(index => new { role = index % 2 == 0 ? "user" : "assistant", content = $"turn {index}" })
+            .Append(new { role = "tool", content = "tool result for this exchange" }).ToArray();
+        Task<string> contextOnly;
+        try
+        {
+            Check(await started.Task.WaitAsync(TimeSpan.FromSeconds(7)) == fastId, "cold request prefers the highest measured generation rate");
+            Check(await Chat([new { role = "user", content = "session on slower worker" }], "agent") == slowId,
+                "an independent exchange uses the idle worker while the faster worker is busy");
+            Check(await Chat(history) == slowId, "a long agent exchange can start on the slower worker");
+            contextOnly = Chat([new { role = "user", content = new string('x', 210_000) }]);
+            await Eventually(() => JsonSerializer.SerializeToElement(fast.Network.SchedulingView(), Json).GetProperty("serving")
+                .EnumerateArray().Any(entry => entry.GetProperty("reason").GetString() == "Reserved for the next safe start on this host."),
+                "a provider-confirmed context refusal reserves the remaining worker without interrupting it");
+        }
+        finally { done.TrySetResult(); }
+        Check(await blocked == fastId, "the independent request leaves the running fastest request alone");
+        Check(await contextOnly == fastId, "the reserved request starts on the only context-fitting worker");
+        Check(await Chat([new { role = "user", content = "next turn with explicit session" }], "agent") == slowId,
+            "an explicit warm session stays on the slower loaded instance without a cache benchmark");
+        Check(await Chat([..history, new { role = "user", content = "follow-up after the tool result" }]) == slowId,
+            "matching long tool history stays on the same loaded instance");
+        Check(await Chat([new { role = "user", content = "context only fast can serve" }], "agent", 210_000) == fastId,
+            "a known context constraint takes precedence over warmth");
+        Check(await Chat([new { role = "user", content = "independent again" }]) == fastId,
+            "unrelated calls with the same credential return to the fastest idle worker");
+
+        async Task<string> Chat(object[] messages, string? session = null, int maxTokens = 16)
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Post, slow.LocalAddress + "/v1/chat/completions")
+                { Content = JsonContent.Create(new { model = alias, messages, max_tokens = maxTokens }) };
+            request.Headers.Authorization = new("Bearer", slow.Session);
+            if (session is not null)
+                request.Headers.Add("Mango-Session", session);
+            using var response = await http.SendAsync(request);
+            response.EnsureSuccessStatusCode();
+            return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+        }
+
+        async Task RegisterAndBenchmark(Host host, WebApplication provider)
+        {
+            var admin = await Unlock(http, host, Password);
+            var settings = (await Local(http, host, "settings")).GetProperty("settings").Deserialize<LocalSettings>(Json)!;
+            await Local(http, host, "settings", new { settings = settings with { Role = LocalRole.Contributor } }, expected: 204);
+            await Local(http, host, "providers", new { profile = "generic", mode = "attached", address = provider.Urls.Single() }, admin);
+            var id = (await Local(http, host, "providers")).GetProperty("models")[0].GetProperty("model").GetProperty("id").GetString();
+            await Local(http, host, "providers/models", new { id, alias, revision = 0 }, admin, expected: 204);
+            await Local(http, host, "resources/retry", new { deployment = id, operation = "chat", sampleOnly = true }, expected: 204);
+        }
+    }
+
     private static async Task<WebApplication> StartAliasProviderAsync(string native, int context, bool vision, string image,
         ConcurrentDictionary<string, TaskCompletionSource<string>> calls, ConcurrentDictionary<string, TaskCompletionSource> holds,
-        string? instanceId = null, Func<string, object?>? usage = null)
+        string? instanceId = null, Func<string, object?>? usage = null, double? benchmarkRate = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -264,6 +337,8 @@ internal static partial class PeerChecks
             using var body = await JsonDocument.ParseAsync(web.Request.Body, cancellationToken: web.RequestAborted);
             Check(body.RootElement.GetProperty("model").GetString() == (instanceId ?? native),
                 "shared alias rewrites to the serving model's ID");
+            if (benchmarkRate is { } rate && body.RootElement.TryGetProperty("max_tokens", out var limit) && limit.GetInt32() == 128)
+                return Results.Json(new { usage = new { prompt_tokens = 32, completion_tokens = 128 }, timings = new { predicted_per_second = rate } });
             var content = body.RootElement.GetProperty("messages")[0].GetProperty("content");
             var text = content.ValueKind == JsonValueKind.String ? content.GetString()! : "vision";
             Check(vision || content.ValueKind == JsonValueKind.String, "text-only fixture never receives an image");

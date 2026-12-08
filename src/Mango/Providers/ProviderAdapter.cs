@@ -13,6 +13,7 @@ internal abstract class ProviderAdapter(HttpClient http, ProviderEndpoint endpoi
 {
     internal const string StateConflict = "The provider is busy or its model state has changed.";
     internal const string TemporarilyUnavailable = "The provider is temporarily unavailable.";
+    internal const string ContextLimitExceeded = "The provider rejected the request because it exceeds its context limit.";
     protected ProviderEndpoint Endpoint { get; } = endpoint;
     protected bool Managed => Endpoint.Mode == ProviderMode.Managed;
     public virtual int? OwnedProcessId => null;
@@ -157,7 +158,7 @@ internal abstract class ProviderAdapter(HttpClient http, ProviderEndpoint endpoi
             if (IsAllocationFailure(message))
                 throw new ProviderFailure(503, "The provider could not allocate model memory.", allocationFailure: true);
             if (chat && (int)response.StatusCode is 400 or 422 && IsContextFailure(message))
-                throw new ProviderFailure(422, "The provider rejected the request because it exceeds its context limit.");
+                throw new ProviderFailure(422, ContextLimitExceeded);
         }
         RequireSuccess(response);
     }

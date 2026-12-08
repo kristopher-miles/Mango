@@ -55,7 +55,7 @@ internal sealed class ServingQueue : IAsyncDisposable
         public InferenceRequest Payload { get; } = payload;
         public InferenceAccess Access { get; } = access;
         public HttpContext Context { get; } = context;
-        public AlternateProbe Probe { get; } = new(ticket.Key, payload.Shape);
+        public AlternateProbe Probe { get; } = new(ticket.Key, payload.Shape, ticket.ContextRejections);
         public Func<AlternateProbe, CancellationToken, Task<Guid?>> Alternate { get; } = alternate;
         public Action<Work, Guid> Advise { get; } = advise;
         public Func<string, CancellationToken, Task> Displaced { get; } = displaced;
@@ -172,7 +172,7 @@ internal sealed class ServingQueue : IAsyncDisposable
                 return Task.FromResult(Deadline());
             if (stop.IsCancellationRequested || cancellation.IsCancellationRequested)
                 return Task.FromResult(Cancelled(work));
-            if (work.Ticket.TryOtherHost && providers.Placement(work.Payload.Shape, work.Ticket.Deployment) is { } target &&
+            if (work.Ticket.TryOtherHost && work.Ticket.PreferUntil is null && providers.Placement(work.Payload.Shape, work.Ticket.Deployment) is { } target &&
                 (target.Model.Busy || target.Model.Instance?.Busy == true || HasConflictingWork(target) || providers.WouldDisplace(target) || providers.Resources?.ForcedBenchmarkHoldsServing == true))
                 return Task.FromResult(new AttemptReply(AttemptState.Rejected, 409, "The host gained conflicting work before admission.", Deferred: true));
             if (entries.Count >= MaxAttempts || waiting >= MaxWaiting || waitingBytes + work.Payload.Bytes > MaxWaitingBytes)
@@ -346,10 +346,15 @@ internal sealed class ServingQueue : IAsyncDisposable
                 Finish(entry, Maintenance());
             else if (Expired(entry))
                 Finish(entry, Expiration(entry));
+            else if (work.Ticket.PreferUntil <= clock.GetUtcNow())
+                Finish(entry, Rejected("The preferred worker did not get a free slot in time.") with { Deferred = true });
             else if (providers.UnsupportedInputs(work.Payload.Shape, work.Ticket.Deployment))
                 Finish(entry, new(AttemptState.Rejected, 422, "The loaded deployment does not support the requested input modalities."));
             else if (!forcedBenchmark && (entry.Placement = providers.Placement(work.Payload.Shape, work.Ticket.Deployment)) is null)
                 Finish(entry, Rejected("The local deployment no longer has eligible resources."));
+            else if (!forcedBenchmark && work.Ticket.PreferUntil is not null && entry.Placement is { } preferred &&
+                (preferred.Model.Instance is null || providers.WouldDisplace(preferred)))
+                Finish(entry, Rejected("The preferred worker no longer has the model ready.") with { Deferred = true });
         }
         var ready = pending.Where(entry => entry.State.State == AttemptState.Waiting).ToArray();
         if (forcedBenchmark)
@@ -359,7 +364,7 @@ internal sealed class ServingQueue : IAsyncDisposable
                 _ = loadStop.CancelAsync();
             foreach (var entry in ready)
                 WaitingReason(entry, ResourceProtection.ForcedBenchmarkWait);
-            return ready.Min(entry => (DateTimeOffset?)entry.Work!.Ticket.QueueUntil);
+            return ready.Min(entry => (DateTimeOffset?)(entry.Work!.Ticket.PreferUntil ?? entry.Work.Ticket.QueueUntil));
         }
         foreach (var entry in ready.Where(entry => entry.Work!.Protection is not null))
         {
@@ -415,7 +420,7 @@ internal sealed class ServingQueue : IAsyncDisposable
                         continue;
                     }
                 }
-                if (start.Status == AdmissionStatus.Unavailable || work.Ticket.TryOtherHost &&
+                if (start.Status == AdmissionStatus.Unavailable || work.Ticket.TryOtherHost && work.Ticket.PreferUntil is null &&
                     !(start.OperationInProgress && entry.LoadMilliseconds is not null) &&
                     (start.MemoryWait || !providers.NeedsPreparation(placement) || providers.WouldDisplace(placement)))
                 {
@@ -428,11 +433,13 @@ internal sealed class ServingQueue : IAsyncDisposable
             }
 
             var higher = Higher(work, placement, active.Concat(ahead)).ToArray();
+            var digest = work.Digest();
+            var checkedAlternates = entry.Denied is { } denied && denied.Digest == digest &&
+                higher.All(blocker => denied.Blockers.Contains(blocker.Ticket.Attempt));
             if (higher.Length != 0 && work.Protection is null)
             {
-                var digest = work.Digest();
                 if (!active.Any(other => other.Work is { } running && higher.Contains(running)) ||
-                    entry.Denied is { } denied && denied.Digest == digest && higher.All(blocker => denied.Blockers.Contains(blocker.Ticket.Attempt)))
+                    checkedAlternates)
                 {
                     Finish(entry, Expired(entry) ? Expiration(entry) : Rejected("Higher-priority work needs the same local resources.") with
                     { SuggestedNode = work.Suggest?.Invoke(work.Probe.Shape) });
@@ -443,6 +450,9 @@ internal sealed class ServingQueue : IAsyncDisposable
                 blocked.Add(entry);
                 continue;
             }
+            if (work.Protection is null && !work.Ticket.TryOtherHost && !checkedAlternates &&
+                active.Any(other => providers.Conflicts(placement, other.Placement!)))
+                StartScarcityCheck(entry, higher, digest);
             blocked.Add(entry);
             WaitingReason(entry, work.Protection is null ? reason : "Reserved for the next safe start on this host.");
             var revision = Volatile.Read(ref capacityRevision);
@@ -463,7 +473,8 @@ internal sealed class ServingQueue : IAsyncDisposable
                 }
             }
         }
-        var next = blocked.Where(entry => entry.Work is not null).Min(entry => (DateTimeOffset?)entry.Work!.Ticket.QueueUntil);
+        var next = blocked.Where(entry => entry.Work is not null)
+            .Min(entry => (DateTimeOffset?)(entry.Work!.Ticket.PreferUntil ?? entry.Work.Ticket.QueueUntil));
         lock (sync)
         {
             var cutoff = clock.GetUtcNow().AddMinutes(-5);
@@ -502,7 +513,7 @@ internal sealed class ServingQueue : IAsyncDisposable
             remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
         try
         {
-            if (await work.Alternate(work.Probe, deadline.Token) is not null)
+            if (await work.Alternate(work.Probe with { RequireIdle = false }, deadline.Token) is not null)
                 return null;
             var flexible = previous?.Flexible.ToDictionary() ?? [];
             var probes = blockers.ToDictionary(blocker => blocker.Ticket.Attempt, blocker => blocker.Probe);
@@ -612,7 +623,8 @@ internal sealed class ServingQueue : IAsyncDisposable
                 { Settled: false } => new(AttemptState.Uncertain, 502, "The provider did not confirm that inference stopped."),
                 { Failure: null } => new(AttemptState.Completed, 200, Epoch: epoch, Timing: execution.Timing),
                 _ when token.IsCancellationRequested => Cancelled(work) with { State = AttemptState.Stopped },
-                _ => new(AttemptState.Failed, execution.Failure.Status, execution.Failure.Message)
+                _ => new(AttemptState.Failed, execution.Failure.Status, execution.Failure.Message,
+                    Epoch: execution.Failure.Message == ProviderAdapter.ContextLimitExceeded ? epoch : null)
             };
         }
         catch (Exception error) when (error is InvalidOperationException or IOException or OperationCanceledException or HttpRequestException

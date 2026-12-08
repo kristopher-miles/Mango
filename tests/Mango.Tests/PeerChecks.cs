@@ -6,6 +6,7 @@ using System.Text.Json;
 using Mango.Host;
 using Mango.Peers;
 using Mango.Providers;
+using Mango.Resources;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Hosting;
@@ -39,6 +40,7 @@ internal static partial class PeerChecks
             await TestTailnetAsync(root, status, address);
             await TestPairingAsync(root, status, address);
             await TestSharedAliasAsync(root, status, address);
+            await TestSharedAliasPrioritiesAsync(root, status, address);
             await TestPhaseSixAsync(root, status, address);
             await TestPhaseSevenAsync(root, status, address);
             await TestPhaseEightAsync(root, status, address);
@@ -691,12 +693,17 @@ internal static partial class PeerChecks
         public string Session { get; } = session;
 
         public static async Task<Host> StartAsync(string directory, TailnetStatus tailnet, int port, MangoRelease? release = null,
-            TimeProvider? time = null, HttpMessageHandler? peerHandler = null)
+            TimeProvider? time = null, HttpMessageHandler? peerHandler = null, bool benchmarkFixtures = false)
         {
             Directory.CreateDirectory(directory);
             var settings = new SnapshotFile<LocalSettings>(Path.Combine(directory, "local-settings.json"), LocalSettings.Validate);
             await settings.LoadAsync(new LocalSettings());
-            var providers = new ProviderCatalog(directory);
+            const long ram = 16L * 1024 * 1024 * 1024;
+            var resources = benchmarkFixtures ? new ResourceProtection(directory, settings,
+                (_, at) => new(at, ram, ram, 0, 0, [], "Fixture", [], true, null), clock: time) : null;
+            if (resources is not null)
+                await resources.InitializeAsync();
+            var providers = new ProviderCatalog(directory, resources);
             await providers.InitializeAsync();
             var peers = new PeerNetwork(directory, port, providers, settings, _ => Task.FromResult(tailnet), time, release,
                 peerHandler: peerHandler);
@@ -706,7 +713,9 @@ internal static partial class PeerChecks
             var local = new LocalWeb();
             var app = local.Build(0, directory, settings, new LoginStartup(directory), providers, peers, ingress);
             await app.StartAsync();
-            var worker = Task.WhenAll(peers.RunAsync(app.Lifetime.ApplicationStopping), providers.RunAsync(app.Lifetime.ApplicationStopping));
+            var stopping = app.Lifetime.ApplicationStopping;
+            var worker = Task.WhenAll(peers.RunAsync(stopping), providers.RunAsync(stopping),
+                resources?.RunAsync(providers, stopping) ?? Task.CompletedTask);
             var address = app.Urls.Single();
             var session = new Uri(local.BrowserUrl(address)).Fragment["#session=".Length..];
             var host = new Host(app, providers, peers, ingress, worker, address, Tailnet.Origin(tailnet.LocalAddresses[0], port), session);
@@ -738,6 +747,7 @@ internal static partial class PeerChecks
                 await app.StopAsync();
                 await app.DisposeAsync();
                 await providers.DisposeAsync();
+                providers.Resources?.Dispose();
             }
         }
     }

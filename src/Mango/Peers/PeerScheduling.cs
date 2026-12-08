@@ -226,6 +226,7 @@ internal sealed partial class PeerNetwork
             var hint = affinity.Find(identity, payload.Shape, session, prefixes, arrived);
             var tried = new HashSet<Guid>();
             var unreachable = new Dictionary<Guid, (Uri[] Origins, string Epoch)>();
+            List<ContextRejection>? contextRejections = null;
             Guid? deferred = null;
             var attemptCount = 0;
             var choices = Candidates(payload.Shape);
@@ -243,7 +244,7 @@ internal sealed partial class PeerNetwork
             {
                 cancellation.ThrowIfCancellationRequested();
                 var attempt = Guid.NewGuid();
-                var choice = Choose(choices, tried, hint, suggested, item, attempt, limit - clock.GetElapsedTime(age));
+                var choice = Choose(choices, tried, hint, suggested, item, attempt, limit - clock.GetElapsedTime(age), out var warm);
                 if (choice is null)
                 {
                     if (deferred is { } waiting && tried.Remove(waiting))
@@ -271,9 +272,11 @@ internal sealed partial class PeerNetwork
                 var remaining = limit - elapsed;
                 var here = Snapshot.Self?.Id ?? Guid.Empty;
                 var origins = InferenceOrigins(choice.Node).ToArray();
-                var tryOtherHost = choices.Any(other => !tried.Contains(other.Node) && !other.Busy && !other.Displaces);
+                var tryOtherHost = choices.Any(other => !tried.Contains(other.Node) && !other.ContextTooSmall && !other.Busy && !other.Displaces);
                 var ticket = new AttemptTicket(item.Id, attempt, access.KeyId, choice.Deployment,
-                    clock.GetUtcNow() - elapsed, clock.GetUtcNow() + remaining, session, choice.ServingEpoch, source, logGeneration, tryOtherHost);
+                    clock.GetUtcNow() - elapsed, clock.GetUtcNow() + remaining, session, choice.ServingEpoch, source, logGeneration, tryOtherHost,
+                    warm && tryOtherHost ? clock.GetUtcNow().AddMilliseconds(Math.Min(WarmWaitMilliseconds, remaining.TotalMilliseconds / 2)) : null,
+                    contextRejections?.ToArray());
                 var started = clock.GetTimestamp();
                 var result = new AttemptReply(AttemptState.Uncertain, 503, "The attempt ended without a confirmed result.");
                 try
@@ -323,6 +326,9 @@ internal sealed partial class PeerNetwork
                     return;
                 }
                 last = result;
+                if (result is { State: AttemptState.Failed, Status: 422, Reason: ProviderAdapter.ContextLimitExceeded, Epoch: { } epoch } &&
+                    new ContextRejection(choice.Node, choice.Deployment, epoch) is { Valid: true } rejection)
+                    (contextRejections ??= []).Add(rejection);
                 if (result.Deferred && tryOtherHost) deferred ??= choice.Node;
                 if (result.Unreachable)
                     unreachable[choice.Node] = (origins, choice.ServingEpoch);
@@ -372,8 +378,9 @@ internal sealed partial class PeerNetwork
     }
 
     private PlacementChoice? Choose(PlacementChoice[] choices, HashSet<Guid> tried, RouteAffinity? hint, Guid? suggested, IngressRequest request,
-        Guid attempt, TimeSpan remaining)
+        Guid attempt, TimeSpan remaining, out bool warm)
     {
+        warm = false;
         var now = clock.GetUtcNow();
         var selected = providers.View.Selected;
         var here = Snapshot.Self?.Id ?? Guid.Empty;
@@ -387,28 +394,32 @@ internal sealed partial class PeerNetwork
                 var wait = concurrent * (use?.RuntimeMs ?? 1000);
                 if (use?.AvoidUntil > now)
                     wait += (use.AvoidUntil - now).TotalMilliseconds;
-                return (Placement: item, Wait: wait, Cost: wait + (item.Loaded ? 0 : 1000) + (item.PromptMilliseconds ?? 0),
-                    WaitKnown: concurrent == 0 || use?.RuntimeMs is not null);
-            }).OrderBy(item => item.Placement.Displaces || item.Wait > 0)
+                return (Placement: item, Wait: wait, NodeBusy: item.NodeBusy || inFlight > 0,
+                    Cost: wait + (item.Loaded ? 0 : 1000) + (item.PromptMilliseconds ?? 0));
+            }).OrderBy(item => item.Placement.ContextTooSmall).ThenBy(item => item.Placement.Displaces || item.Wait > 0)
                 .ThenBy(item => item.Placement.Displaces).ThenBy(item => item.Wait > 0)
                 .ThenByDescending(item => item.Placement.VerifiedFit)
                 .ThenByDescending(item => item.Placement.VerifiedFit ? null : item.Placement.Context)
-                .ThenBy(item => item.Placement.Scarcity).ThenBy(item => item.Cost)
+                .ThenBy(item => item.Wait == 0 && item.NodeBusy)
+                .ThenByDescending(item => item.Wait == 0 ? item.Placement.GenerationTokensPerSecond : null)
+                .ThenBy(item => item.Cost)
                 .ThenByDescending(item => item.Placement.Deployment == selected).ThenByDescending(item => item.Placement.Node == here)
                 .ThenBy(item => HashCode.Combine(here, item.Placement.Node))
                 .ThenBy(item => item.Placement.Deployment, StringComparer.Ordinal).ToArray();
             if (available.Length == 0)
                 return null;
             var best = available[0];
-            if ((suggested ?? hint?.Advice) is { } advised && available.FirstOrDefault(item => item.Placement.Node == advised) is { Placement: not null } recommended &&
-                ComparableRoute(recommended.Placement, best.Placement) && recommended.Wait <= best.Wait)
-                best = recommended;
-            else if (hint?.Placement.Epoch is { } epoch && available.FirstOrDefault(item => item.Placement.Node == hint.Placement.Node &&
-                item.Placement.Deployment == hint.Placement.Deployment && item.Placement.Epoch == epoch) is { Placement: not null } cached &&
-                ComparableRoute(cached.Placement, best.Placement) && cached.WaitKnown && cached.Wait < remaining.TotalMilliseconds &&
-                (cached.Wait == 0 && best.Wait == 0 ||
-                    cached.Placement.CacheSavingsMilliseconds is { } savings && cached.Cost - savings < best.Cost))
+            if (hint is { Advice: null, Placement.Epoch: { } epoch } && available.FirstOrDefault(item => item.Placement.Node == hint.Placement.Node &&
+                item.Placement.Deployment == hint.Placement.Deployment && item.Placement.Loaded && item.Placement.Epoch == epoch) is { Placement: not null } cached &&
+                !cached.Placement.ContextTooSmall && !cached.Placement.Displaces && ComparableRoute(cached.Placement, best.Placement) &&
+                (cached.Wait == 0 || cached.Wait < Math.Min(WarmWaitMilliseconds, remaining.TotalMilliseconds / 2)))
+            {
                 best = cached;
+                warm = true;
+            }
+            else if (suggested is { } advised && available.FirstOrDefault(item => item.Placement.Node == advised) is { Placement: not null } recommended &&
+                ComparableRoute(recommended.Placement, best.Placement) && recommended.Wait < best.Wait)
+                best = recommended;
             var choice = best.Placement;
             if (hostUse.Count >= 4096)
                 foreach (var old in hostUse.Where(entry => entry.Value.Active == 0).OrderBy(entry => entry.Value.LastUsed).Take(256).ToArray())
@@ -424,8 +435,8 @@ internal sealed partial class PeerNetwork
     }
 
     private static bool ComparableRoute(PlacementChoice candidate, PlacementChoice best) =>
-        candidate.VerifiedFit == best.VerifiedFit && candidate.Displaces == best.Displaces &&
-        (candidate.VerifiedFit || candidate.Context == best.Context);
+        candidate.ContextTooSmall == best.ContextTooSmall && candidate.Displaces == best.Displaces &&
+        (candidate.VerifiedFit || !best.VerifiedFit);
 
     private async Task<PlacementChoice[]> ObserveRouteChoicesAsync(PlacementChoice[] choices, InferenceShape shape, Guid? key,
         CancellationToken cancellation)
@@ -449,7 +460,8 @@ internal sealed partial class PeerNetwork
         var live = states.ToDictionary(state => (state.Node, state.Deployment), state => state.State);
         return choices.Where(choice => live.GetValueOrDefault((choice.Node, choice.Deployment))?.Eligible != false)
             .Select(choice => live.GetValueOrDefault((choice.Node, choice.Deployment)) is { Eligible: true } state
-            ? choice with { Busy = state.Busy ?? choice.Busy, Displaces = state.Displaces ?? choice.Displaces } : choice).ToArray();
+            ? choice with { Busy = state.Busy ?? choice.Busy, Displaces = state.Displaces ?? choice.Displaces,
+                NodeBusy = state.NodeBusy ?? choice.NodeBusy, ContextTooSmall = state.ContextTooSmall ?? choice.ContextTooSmall } : choice).ToArray();
     }
 
     private async Task<AttemptReply> SubmitLocalAsync(Guid origin, AttemptTicket ticket, InferenceRequest payload,
@@ -565,36 +577,29 @@ internal sealed partial class PeerNetwork
         var choices = models.Where(item => shape.Fits(!item.Model.Loaded && item.Model.DiscoveryInputs is { } discovery
             ? item.Model.Inputs.Concat(discovery).ToArray() : item.Model.Inputs,
             item.Model.ClientTools, item.Model.StructuredOutput)).ToArray();
-        var native = catalog.SelectMany(item => item.Model.ProviderIdentifiers ?? []).ToHashSet(StringComparer.Ordinal);
-        var uniqueAliases = catalog.Where(item => item.Model.LocallyAvailable == true)
-            .SelectMany(item => RoutingNames(item.Model, native).Select(identifier => (item.Node, Alias: identifier)))
-            .GroupBy(item => item.Alias, StringComparer.Ordinal)
-            .Select(group => (Alias: group.Key, Owners: group.Select(item => item.Node).Distinct().Take(2).ToArray()))
-            .Where(group => group.Owners.Length == 1 && !string.Equals(group.Alias, shape.Alias, StringComparison.OrdinalIgnoreCase))
-            .GroupBy(group => group.Owners[0]).ToDictionary(group => group.Key, group => group.Count());
+        var busyNodes = catalog.Where(item => item.Model.Busy).Select(item => item.Node).ToHashSet();
         return choices.Where(item => shape.Operation != InferenceOperation.Embeddings ||
                 item.Model.EmbeddingDimensions == canonical.EmbeddingDimensions && item.Model.EmbeddingSpace == canonical.EmbeddingSpace)
             .Select(item =>
             {
                 var timing = item.Model.Workloads?.FirstOrDefault(work => work.Limit.Operation == shape.Operation);
                 var contextBound = (long?)item.Model.Context ?? (!item.Model.Loaded && timing is { Qualified: true } ? timing.Limit.Units : (long?)null);
-                var scarce = uniqueAliases.GetValueOrDefault(item.Node);
-                if (item.Model.Context is { } context && choices.Any(other => other.Node != item.Node && other.Model.Context < context / 2))
-                    scarce++;
                 var busy = item.Model.Busy || item.Model.Readiness?.State == "busy";
                 var residentBusy = busy && !item.Model.Loaded && item.Model.Endpoint is { } endpoint &&
                     catalog.Any(other => other.Node == item.Node && other.Model.Endpoint == endpoint && other.Model.Loaded);
                 return new PlacementChoice(item.Node, item.Model.Id, item.Model.PlacementEpoch, item.Model.Loaded,
-                    shape.Items == 1 ? timing?.Slots ?? 1 : 1, timing?.PromptMilliseconds, timing?.CacheSavingsMilliseconds,
-                    scarce, item.ServingEpoch,
-                    shape.FitsEstimatedContext(contextBound, item.Model.MediaTokensPerItem), contextBound, busy, residentBusy);
+                    shape.Items == 1 ? timing?.Slots ?? 1 : 1, timing?.PromptMilliseconds, timing?.GenerationTokensPerSecond,
+                    item.ServingEpoch, shape.FitsEstimatedContext(contextBound, item.Model.MediaTokensPerItem), contextBound,
+                    busy, residentBusy, busyNodes.Contains(item.Node),
+                    shape.OutputExceedsContext(item.Model.ContextSource, item.Model.Context));
             }).ToArray();
     }
 
     private Guid? Suggest(InferenceShape shape)
     {
         var here = Snapshot.Self?.Id ?? Guid.Empty;
-        return Candidates(shape).Where(item => item.Node != here && !item.Busy && !item.Displaces).OrderBy(item => item.Scarcity)
+        return Candidates(shape).Where(item => item.Node != here && !item.ContextTooSmall && !item.Busy && !item.Displaces)
+            .OrderByDescending(item => item.VerifiedFit).ThenBy(item => item.NodeBusy).ThenByDescending(item => item.GenerationTokensPerSecond)
             .ThenByDescending(item => item.Loaded).FirstOrDefault()?.Node;
     }
 
@@ -602,7 +607,9 @@ internal sealed partial class PeerNetwork
     {
         var current = Snapshot;
         var here = current.Self?.Id ?? Guid.Empty;
-        var options = Candidates(probe.Shape).Where(item => item.Node != here).ToArray();
+        var options = Candidates(probe.Shape).Where(item => item.Node != here && (probe.ContextRejections is null ||
+            item.Epoch is null || !probe.ContextRejections.Contains(new(item.Node, item.Deployment, item.Epoch)))).OrderBy(item => item.ContextTooSmall)
+            .ThenByDescending(item => item.VerifiedFit).ToArray();
         var uncertain = options.Length > 4;
         foreach (var option in options.Take(4))
             if (current.Nodes.TryGetValue(option.Node, out var peer) && !peer.Removed)
@@ -610,7 +617,8 @@ internal sealed partial class PeerNetwork
                 Interlocked.Increment(ref placementChecks);
                 var reply = await SendAsync<PlacementCheckReply>(current, peer, "inference/eligible",
                     new PlacementCheck(probe.Key, option.Deployment, probe.Shape), cancellation, refresh: true);
-                if (reply?.Body is { Eligible: true, Busy: not true, Displaces: not true })
+                if (reply?.Body is { Eligible: true } state && !(state.ContextTooSmall ?? option.ContextTooSmall) &&
+                    (!probe.RequireIdle || state is { Busy: not true, Displaces: not true }))
                     return peer.Id;
                 uncertain |= reply?.Body is null;
             }
@@ -625,13 +633,10 @@ internal sealed partial class PeerNetwork
         lock (routing)
             affected = recentServices.Where(item => item.Ticket.Deployment == deployment && item.At >= clock.GetUtcNow().AddMinutes(-5))
                 .GroupBy(item => (item.Origin, item.Ticket.Key, item.Ticket.Session)).Select(group => group.Last()).TakeLast(8).ToArray();
-        var here = Snapshot.Self?.Id ?? Guid.Empty;
         foreach (var previous in affected)
         {
-            var alternate = Candidates(previous.Shape).Where(item => item.Node != here).OrderBy(item => item.Scarcity)
-                .ThenByDescending(item => item.Loaded).FirstOrDefault();
-            if (alternate is not null)
-                await AdviseAsync(previous.Origin, previous.Ticket.Request, alternate.Node, cancellation);
+            if (Suggest(previous.Shape) is { } alternate)
+                await AdviseAsync(previous.Origin, previous.Ticket.Request, alternate, cancellation);
         }
     }
 

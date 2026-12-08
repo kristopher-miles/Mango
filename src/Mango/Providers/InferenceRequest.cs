@@ -43,6 +43,8 @@ internal sealed record InferenceShape(string Alias, InferenceOperation Operation
             PromptUnits + (long)MediaItems * mediaTokens.GetValueOrDefault() + OutputUnits <= context;
     }
 
+    public bool OutputExceedsContext(LimitSource? source, int? context) => source == LimitSource.Reported && OutputUnits > context;
+
     public bool Valid => ProviderIdentity.ValidIdentifier(Alias) && Enum.IsDefined(Operation) &&
         Inputs is { Length: <= 4 } && Inputs.All(input => input is "text" or "image" or "audio" or "video") &&
         PromptUnits is >= 0 and <= 128L * ProviderLimits.MaxRequestBytes && OutputUnits >= 0 &&
@@ -82,17 +84,22 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
 
     public string[] Prefixes()
     {
-        if (operation != InferenceOperation.Chat || Bytes > 1024 * 1024 || json?["messages"] is not JsonArray messages)
+        if (operation != InferenceOperation.Chat || Bytes > 4 * 1024 * 1024 || json?["messages"] is not JsonArray messages)
             return [];
         var prefix = ProviderIdentity.Hash(json["tools"]?.ToJsonString(), json["tool_choice"]?.ToJsonString(),
             json["response_format"]?.ToJsonString(), json["reasoning_effort"]?.ToJsonString(),
             json["chat_template_kwargs"]?.ToJsonString());
-        var hashes = new List<string>();
-        foreach (var message in messages.Take(32))
+        const int maxPrefixes = 64;
+        var hashes = new Queue<string>(maxPrefixes);
+        foreach (var message in messages)
         {
             prefix = ProviderIdentity.Hash(prefix, message?.ToJsonString());
-            if (String(message?["role"]) == "user")
-                hashes.Add(prefix);
+            if (String(message?["role"]) is "user" or "tool" or "function")
+            {
+                if (hashes.Count == maxPrefixes)
+                    hashes.Dequeue();
+                hashes.Enqueue(prefix);
+            }
         }
         return hashes.ToArray();
     }

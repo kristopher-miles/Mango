@@ -74,6 +74,8 @@ The hosting program decides whether it can serve a valid request. Mango coordina
 
 **ROUTE-04 — I.** Eligibility includes authorization, contribution, provider protocol and features, addressable deployment identity, actual slot or lifecycle status, and any additional-load rule that applies. Use provider-reported context as a routing signal. Host programs decide whether valid requests fit. Missing measurements do not disqualify an otherwise eligible worker.
 
+For independent cold requests, prefer idle nodes, then usable provider slots on active nodes, before queueing. Prefer the highest benchmarked generation tokens per second among otherwise comparable chat placements that can start now. A scarce placement belongs to a specific request whose model, required features, or verified context can only be served on one node. A provider's definitive context refusal applies to that request and instance. Temporary occupancy and unrelated names in the catalog do not establish scarcity.
+
 **ROUTE-05 — C, Q05.** Probe likely destinations when requests arrive. If none are known, use bounded full-network discovery with a shared cooldown initially set to ten seconds. Coalesce simultaneous discoveries. Avoid a continuously probed live map and send the body only to the selected serving node. Check current authorization, queue, provider, and applicable load constraints there.
 
 **ROUTE-06 — P, Q18/Q21.** Retain useful residents and reserve an admitted scarce request's next start. Stop conflicting backfill when it would postpone that reservation. Use MOVE-01 and MEMORY-07 for residency switches.
@@ -90,7 +92,7 @@ The hosting program decides whether it can serve a valid request. Mango coordina
 
 **AFFINITY-04 — I.** Cache affinity is tied to the real provider instance, model/tokenizer/configuration, and usable cached prefix. The same alias does not make caches interchangeable. Invalidate hints after unloading, restart, relevant reconfiguration, or loss of state. An adapter that cannot confirm cache behavior may advertise only a best-effort preference.
 
-**AFFINITY-05 — C, Q19.** Bound cache waiting by the client's deadline and estimated cache benefit. Consider bounded waiting for a related continuation only when its expected completion is better than the alternative. Affinity follows authorization, provider eligibility, priority, and ROUTE-01 for independent requests.
+**AFFINITY-05 — C, owner routing clarification.** Treat a related continuation as warm on the last successful worker while the same eligible provider instance is still loaded. Prefer that worker before cold placement without requiring cache measurements. Bound waiting for the warm worker by the original client deadline and a short preference window when an alternate can start. Keep admitted work and scarce reservations ahead of the continuation. Independent requests follow ROUTE-01.
 
 ## Relocation and failures
 
@@ -109,7 +111,7 @@ The hosting program decides whether it can serve a valid request. Mango coordina
 | Situation | Required or proposed outcome |
 | --- | --- |
 | Two independent requests, alias available on two eligible nodes | Use both workers concurrently when supported, even when the requests share a key. |
-| Agent continuation on a busy instance with useful cache | Consider a bounded wait under AFFINITY-05; reroute if the benefit is absent or deadline is at risk. |
+| Agent continuation on an occupied instance that just served the exchange | Prefer the instance for a bounded wait under AFFINITY-05 and retain the original deadline on reroute. |
 | High-priority small embedding request and scarce large-model request | Place embeddings on the smaller compatible machine; priority does not entitle it to the fastest GPU. |
 | Low-priority request behind high-priority work | Admit the scarcity exception if an alternate can host subsequent flexible work; otherwise reject. |
 | High-priority request admitted behind active normal work | Under Q18's recommendation, let active work finish; displace lower-priority waiting competitors. |

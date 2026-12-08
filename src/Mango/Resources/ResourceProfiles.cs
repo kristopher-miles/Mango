@@ -460,7 +460,7 @@ internal sealed partial class ResourceProtection
             profile is { Operation: InferenceOperation.Chat, Error: BenchmarkProtocol.LegacyContextFailure })
             profile = profile with { Error = null };
         if (profile is { Operation: InferenceOperation.Chat, Error: BenchmarkProtocol.LegacyInputRejection or
-                "The provider rejected the request because it exceeds its context limit." } &&
+                ProviderAdapter.ContextLimitExceeded } &&
             profile.Measurements.Any(pass => pass.Pass == "half") && !profile.Measurements.Any(pass => pass.Pass == "full"))
             profile = profile with { Error = null };
         if (profile is { Complete: false, TemporaryFailures: 0, RetryAt: null,
