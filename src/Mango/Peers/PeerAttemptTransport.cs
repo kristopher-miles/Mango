@@ -299,15 +299,9 @@ internal sealed partial class PeerNetwork
             var events = payload.Operation == InferenceOperation.Chat && mediaType == "text/event-stream"
                 ? new InferenceRequest.InferenceEvents(metrics, interpretErrors: false) : null;
             await using var stream = await response.Content.ReadAsStreamAsync(cancellation);
-            var buffer = new byte[16 * 1024];
-            int count;
-            while ((count = await stream.ReadAsync(buffer, cancellation)) != 0)
-            {
-                metrics.Add(buffer.AsSpan(0, count));
-                events?.Read(buffer.AsSpan(0, count));
-                await output.WriteAsync(buffer.AsMemory(0, count), cancellation);
-            }
-            events?.FinishLine();
+            await output.CopyAsync(stream, metrics, events, cancellation);
+            if (events is { Completed: false })
+                return await StopPeerAsync(current, peer, ticket, remaining);
             metrics.Complete();
             await output.CompleteAsync(cancellation);
             return new(AttemptState.Completed, 200, Epoch: Header(response, EpochHeader));

@@ -13,6 +13,13 @@ if (args is ["--generic-provider-fixture"])
     return;
 }
 
+if (args is ["--stream-termination-checks"])
+{
+    await ProviderChecks.CheckChatStreamTerminationAsync();
+    Console.WriteLine("Chat stream termination checks passed.");
+    return;
+}
+
 var directory = Directory.CreateTempSubdirectory("mango-check-").FullName;
 try
 {

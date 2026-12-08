@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 
@@ -21,6 +22,32 @@ internal sealed class InferenceOutput(HttpContext context, InferenceOperation op
                 (operation != InferenceOperation.Speech || type.Contains("json", StringComparison.OrdinalIgnoreCase) ||
                     type.StartsWith("text/", StringComparison.OrdinalIgnoreCase))
             : operation != InferenceOperation.Speech);
+
+    public async Task<long?> CopyAsync(Stream stream, InferenceRequest.OutputMetrics metrics,
+        InferenceRequest.InferenceEvents? events, CancellationToken cancellation)
+    {
+        var buffer = new byte[16 * 1024];
+        long? firstOutput = null;
+        int count;
+        while (events?.Completed != true && (count = await stream.ReadAsync(buffer, cancellation)) != 0)
+        {
+            firstOutput ??= Stopwatch.GetTimestamp();
+            metrics.Add(buffer.AsSpan(0, count));
+            events?.Read(buffer.AsSpan(0, count));
+            try
+            {
+                await WriteAsync(buffer.AsMemory(0, count), cancellation);
+            }
+            catch (Exception error) when (events?.Completed == true &&
+                (error is IOException || error is OperationCanceledException && context.RequestAborted.IsCancellationRequested))
+            {
+                // A client may close as soon as it reads [DONE], before our flush returns.
+                break;
+            }
+        }
+        events?.FinishStream();
+        return firstOutput;
+    }
 
     public async Task WriteAsync(ReadOnlyMemory<byte> bytes, CancellationToken cancellation)
     {

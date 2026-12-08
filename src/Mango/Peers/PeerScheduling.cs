@@ -369,7 +369,7 @@ internal sealed partial class PeerNetwork
                         recentIngress.Dequeue();
                     recentIngress.Enqueue(new(item.Id, item.Alias, item.Operation, item.Source, item.Access.KeyName, item.Access.Priority,
                         item.Arrived, clock.GetUtcNow(), item.Attempts.ToArray(), item.OutputStarted, item.Reason,
-                        payload.Usage, cancellation.IsCancellationRequested));
+                        payload.Usage, cancellation.IsCancellationRequested && item.Attempts.LastOrDefault()?.State != AttemptState.Completed));
                     ArmRoutingExpiry();
                 }
             }

@@ -341,17 +341,9 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
         else
         {
             await using var stream = await response.Content.ReadAsStreamAsync(cancellation);
-            var buffer = new byte[16 * 1024];
             var events = operation == InferenceOperation.Chat && eventStream ? new InferenceEvents(statistics, !deployment.Yolo) : null;
-            int count;
-            while ((count = await stream.ReadAsync(buffer, cancellation)) != 0)
-            {
-                firstOutput ??= Stopwatch.GetElapsedTime(send);
-                statistics.Add(buffer.AsSpan(0, count));
-                events?.Read(buffer.AsSpan(0, count));
-                await output.WriteAsync(buffer.AsMemory(0, count), cancellation);
-            }
-            events?.FinishLine();
+            if (await output.CopyAsync(stream, statistics, events, cancellation) is { } first)
+                firstOutput = Stopwatch.GetElapsedTime(send, first);
             Settled = events?.Completed ?? true;
             if (!Settled)
                 throw new ProviderFailure(502, "The provider stream ended before reporting completion.");
@@ -397,6 +389,7 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
         private readonly byte[] line = new byte[16 * 1024];
         private int length;
         private long observed;
+        private bool terminalLine;
         public bool Completed { get; private set; }
 
         public void Read(ReadOnlySpan<byte> bytes)
@@ -411,21 +404,31 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
             }
         }
 
-        public void FinishLine()
+        public void FinishStream()
+        {
+            FinishLine();
+            Completed |= terminalLine;
+        }
+
+        private void FinishLine()
         {
             var row = line.AsSpan(0, length);
             length = 0;
+            if (row.IsEmpty || row.SequenceEqual("\r"u8))
+            {
+                Completed |= terminalLine;
+                terminalLine = false;
+                return;
+            }
             if (!row.StartsWith("data:"u8))
                 return;
             var start = row.Length > 5 && row[5] == (byte)' ' ? 6 : 5;
             var data = row[start..];
             if (!data.IsEmpty && data[^1] == (byte)'\r')
                 data = data[..^1];
-            if (data.SequenceEqual("[DONE]"u8))
-            {
-                Completed = true;
+            terminalLine = data.SequenceEqual("[DONE]"u8);
+            if (terminalLine)
                 return;
-            }
             try
             {
                 using var document = JsonDocument.Parse(line.AsMemory(start, data.Length));

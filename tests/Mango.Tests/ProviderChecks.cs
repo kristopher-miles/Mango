@@ -50,9 +50,73 @@ internal static class ProviderChecks
             "live usage includes cached input and leaves decode rate unavailable for buffered output");
     }
 
+    internal static async Task CheckChatStreamTerminationAsync()
+    {
+        using var request = new InferenceRequest(InferenceOperation.Chat, "fixture", null, null);
+        var sent = System.Diagnostics.Stopwatch.GetTimestamp();
+        foreach (var terminal in new[] { true, false })
+        {
+            using var closed = new CancellationTokenSource();
+            var chunks = terminal
+                ? new[] { "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\r\n\r\n", "data: [DONE]\r\n", "\r\n" }
+                : ["data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n"];
+            using var upstream = new StreamChunks(chunks);
+            using var downstream = new CloseAfterWrite(closed, chunks.Length);
+            var context = new DefaultHttpContext { RequestAborted = closed.Token };
+            context.Response.ContentType = "text/event-stream";
+            context.Response.Body = downstream;
+            var output = new InferenceOutput(context, InferenceOperation.Chat, "fixture");
+            var metrics = request.MeasureOutput(sent, "text/event-stream");
+            var events = new InferenceRequest.InferenceEvents(metrics);
+            if (terminal)
+            {
+                await output.CopyAsync(upstream, metrics, events, closed.Token);
+                Check(events.Completed && closed.IsCancellationRequested, "a complete chat event survives a reader closing before the last flush returns");
+                Check(Encoding.UTF8.GetString(downstream.ToArray()) == string.Concat(chunks), "the terminal event separator survives split reads");
+            }
+            else
+            {
+                try
+                {
+                    await output.CopyAsync(upstream, metrics, events, closed.Token);
+                    throw new InvalidOperationException("an early disconnect must cancel the stream");
+                }
+                catch (OperationCanceledException) when (closed.IsCancellationRequested)
+                {
+                    Check(!events.Completed, "an interrupted chat stream stays incomplete");
+                }
+            }
+        }
+    }
+
+    private sealed class StreamChunks(string[] chunks) : MemoryStream
+    {
+        private int next;
+
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Check(next < chunks.Length, "a terminal chat event does not wait for upstream EOF");
+            return ValueTask.FromResult(Encoding.UTF8.GetBytes(chunks[next++], buffer.Span));
+        }
+    }
+
+    private sealed class CloseAfterWrite(CancellationTokenSource closed, int writes) : MemoryStream
+    {
+        private int count;
+
+        public override async ValueTask WriteAsync(ReadOnlyMemory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await base.WriteAsync(buffer, cancellationToken);
+            if (++count == writes)
+                closed.Cancel();
+        }
+    }
+
     public static async Task RunAsync()
     {
         CheckActivityUsage();
+        await CheckChatStreamTerminationAsync();
         var observed = new ObservedDeployment("fixture", "fixture", null, null, ["text", "image"], ["text"],
             [InferenceOperation.Chat], 262144, null, true, true, null, 1, null, "fixture", ClientTools: true);
         var catalogue = JsonSerializer.SerializeToElement(PeerNetwork.DescribeModel("fixture", [observed]));
