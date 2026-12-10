@@ -105,6 +105,27 @@ try
     if (args is ["--peer-recovery-checks"]) { await PeerChecks.RunRecoveryAsync(directory); return; }
     if (args is ["--provider-recovery-checks"]) { await ProviderRecoveryChecks.RunAsync(directory); return; }
     if (args is ["--startup-recovery-checks"]) { await StartupRecoveryChecks.RunAsync(directory); return; }
+    if (args is ["--windows-tray-checks"])
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("The tray check requires Windows.");
+        var nonce = Guid.NewGuid().ToString("N");
+        using var host = Launch(directory, "--headless", "--update-ready", nonce);
+        try
+        {
+            await ReadUrlAsync(directory, host);
+            var iconWindow = WindowsTrayChecks.CheckIcon(host.Id);
+            Check(File.Exists(UpdateInstall.ReadyPath(directory, nonce)), "A legacy Windows launch reports update readiness with a registered icon");
+            WindowsTrayChecks.CloseIconWindow(iconWindow);
+            await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            Check(host.ExitCode == 1 && File.ReadAllText(Path.Combine(directory, "startup-error.txt"))
+                .Contains("lost its Windows notification-area icon", StringComparison.Ordinal),
+                "A Windows host shuts down if its notification icon cannot be restored");
+        }
+        finally { TerminateIfRunning(host); }
+        Console.WriteLine("Windows tray checks passed.");
+        return;
+    }
     await PeerChecks.RunRecoveryAsync(directory);
     await OfflineRouteChecks.RunAsync(directory);
     await ProviderRecoveryChecks.RunAsync(directory);

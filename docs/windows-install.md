@@ -6,14 +6,16 @@ Mango ships as a Windows x64 ZIP with the .NET 10.0.15 runtime and browser UI. W
 
 Extract `Mango-win-x64.zip` into a new folder you own, such as `%LOCALAPPDATA%\Programs\Mango`. Run `Mango.exe` to open the local browser UI and notification-area icon. Closing the browser leaves the host running. Use the tray menu to reopen the UI, change the local contribution preference, or quit.
 
-To launch without a tray icon, use `Start-Process .\Mango.exe -ArgumentList '--headless'` from the extracted folder. In PowerShell, pipe console output from the Windows executable when asking for the local session URL or stopping the process.
+Windows requires a registered Mango icon in the notification area. If Windows puts it in the hidden-icons area, open the arrow beside the clock. Run `Mango.exe --background` to start with the icon and leave the browser closed. Older launch commands that use `--headless` also start the tray host on Windows. Mango stops serving if Windows loses the icon and Mango cannot restore it.
+
+In PowerShell, pipe console output from the Windows executable when asking for the local session URL or stopping the process.
 
 ```powershell
 $session = .\Mango.exe --url | Select-Object -First 1
 .\Mango.exe --quit | Out-Null
 ```
 
-The session URL contains a temporary bearer in its fragment. Keep it private. The default installation uses `http://127.0.0.1:53781` for the browser and `http://127.0.0.1:53781/v1` for local inference with a scoped key. `--background` starts the tray host without opening the browser. **System → Startup** registers the executable for the current Windows user and uses the saved contribution and resource settings. Isolated runs can supply `--data-dir <private directory>` with each command. Startup registration uses `%LOCALAPPDATA%\Mango`.
+The session URL contains a temporary bearer in its fragment. Keep it private. The default installation uses `http://127.0.0.1:53781` for the browser and `http://127.0.0.1:53781/v1` for local inference with a scoped key. **System → Startup** registers the executable for the current Windows user and uses the saved contribution and resource settings. Isolated runs can supply `--data-dir <private directory>` with each command. Startup registration uses `%LOCALAPPDATA%\Mango`.
 
 ## Join and serve
 

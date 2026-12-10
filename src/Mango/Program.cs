@@ -12,7 +12,7 @@ namespace Mango;
 
 internal static class Program
 {
-    private const string Usage = "Mango options: --headless, --background (Windows), --quit, --url, --data-dir <path>, --port <0-65535>, --peer-port <1-65535>, --pair <code|-> or --join <peer-address> <network-id>, with optional --name <node-name>.";
+    private const string Usage = "Mango options: --background (Windows), --headless (Linux/macOS), --quit, --url, --data-dir <path>, --port <0-65535>, --peer-port <1-65535>, --pair <code|-> or --join <peer-address> <network-id>, with optional --name <node-name>.";
 
     [STAThread]
     public static int Main(string[] args)
@@ -70,7 +70,7 @@ internal static class Program
                 if (options.Join is not null)
                     throw new IOException("Stop the Mango host for this data directory before enrolling.");
 #if WINDOWS
-                if (!options.Background && !options.Headless)
+                if (!options.Background)
                     OpenBrowser(instance.ContactAsync(quit: false).GetAwaiter().GetResult());
 #endif
                 return 0;
@@ -98,7 +98,7 @@ internal static class Program
             lease?.Dispose();
             lease = null;
 #if WINDOWS
-            if (!options.Headless && !options.ControlOnly && options.Join is null)
+            if (!options.Background && !options.ControlOnly && options.Join is null)
                 MessageBox.Show(message, "Mango", MessageBoxButtons.OK, MessageBoxIcon.Error);
 #endif
             return 1;
@@ -113,6 +113,15 @@ internal static class Program
     {
         var settings = new SnapshotFile<LocalSettings>(Path.Combine(directory, "local-settings.json"), LocalSettings.Validate);
         settings.LoadAsync(new LocalSettings()).GetAwaiter().GetResult();
+        Action<IHostApplicationLifetime, string, bool>? runTray = null;
+#if WINDOWS
+        using var tray = options.Join is null ? new Tray(settings) : null;
+        if (tray is not null)
+            runTray = (lifetime, url, openOnStartup) => tray.Run(lifetime, () => OpenBrowser(url), openOnStartup);
+#else
+        if (OperatingSystem.IsWindows() && options.Join is null)
+            throw new PlatformNotSupportedException("Use the Windows Mango package to run Mango with its notification-area icon.");
+#endif
         var nodePort = settings.Value.NodePort;
         var loopbackPort = nodePort ?? options.Port ?? (options.DataDirectory is null ? LocalWeb.DefaultPort : 0);
         using var resources = LocalSettings.ContributionSupported ? new ResourceProtection(directory, settings) : null;
@@ -136,6 +145,9 @@ internal static class Program
                 Console.WriteLine($"Enrolled leech node {joined.Node} in Mango network {joined.Identity.Id}.");
                 return;
             }
+#if WINDOWS
+            tray!.EnsureIcon();
+#endif
             ingress?.InitializeAsync().GetAwaiter().GetResult();
             var startup = new LoginStartup(options.DataDirectory);
             var app = web.Build(loopbackPort, directory, settings, startup, providers, peers, ingress);
@@ -151,7 +163,7 @@ internal static class Program
                     app.StartAsync().GetAwaiter().GetResult();
                 }
                 peers.RefreshTransportAsync(app.Lifetime.ApplicationStopping).GetAwaiter().GetResult();
-                RunHost(app, options, directory, instance, diagnostic, settings, web, providers, peers, updates, unavailablePort);
+                RunHost(app, options, directory, instance, diagnostic, web, providers, peers, updates, unavailablePort, runTray);
             }
             finally
             {
@@ -167,8 +179,8 @@ internal static class Program
     }
 
     private static void RunHost(WebApplication app, LaunchOptions options, string directory, InstanceControl instance, string diagnostic,
-        SnapshotFile<LocalSettings> settings, LocalWeb web, ProviderCatalog providers, PeerNetwork peers, ManagedUpdates updates,
-        int? unavailableLoopbackPort)
+        LocalWeb web, ProviderCatalog providers, PeerNetwork peers, ManagedUpdates updates, int? unavailableLoopbackPort,
+        Action<IHostApplicationLifetime, string, bool>? runTray)
     {
         var localCapacity = RunLocalCapacityAsync(providers, app.Lifetime.ApplicationStopping);
         var network = peers.RunAsync(app.Lifetime.ApplicationStopping, refreshTransport: false);
@@ -205,14 +217,11 @@ internal static class Program
 
             try
             {
-#if WINDOWS
-                if (!options.Headless)
-                    Tray.Run(settings, app.Lifetime, () => OpenBrowser(url), openOnStartup: !options.Background || portUnavailable);
-#endif
+                runTray?.Invoke(app.Lifetime, url, !options.Background || (portUnavailable && options.ShowPortRecovery));
             }
             finally
             {
-                if (!options.Headless)
+                if (runTray is not null)
                     app.Lifetime.StopApplication();
                 app.WaitForShutdownAsync().GetAwaiter().GetResult();
                 control.GetAwaiter().GetResult();
@@ -270,12 +279,12 @@ internal static class Program
     }
 #endif
 
-    private sealed record LaunchOptions(bool Headless, bool Background, bool Quit, bool PrintUrl, string? DataDirectory, int? Port,
+    private sealed record LaunchOptions(bool Background, bool ShowPortRecovery, bool Quit, bool PrintUrl, string? DataDirectory, int? Port,
         int? PeerPort, string? UpdateReady, JoinNetworkRequest? Join)
     {
         public bool ControlOnly => Quit || PrintUrl;
 
-        public string RestartArguments() => (Headless ? "--headless" : "--background") +
+        public string RestartArguments() => (OperatingSystem.IsWindows() ? "--background" : "--headless") +
             (Port is { } port ? $" --port {port}" : "") + (PeerPort is { } peerPort ? $" --peer-port {peerPort}" : "") +
             (DataDirectory is null ? "" : " --data-dir \"" + DataDirectory +
                 (Path.EndsInDirectorySeparator(DataDirectory) ? "\\" : "") + "\"");
@@ -344,7 +353,8 @@ internal static class Program
             var join = joinAddress is null ? null :
                 new JoinNetworkRequest(nodeName ?? Environment.MachineName, joinAddress, network, null,
                     BenchmarkPolicy.Never, LocalRole.Leech, pairingSecret, pairingNetworkTag);
-            return new LaunchOptions(headless || !OperatingSystem.IsWindows(), background, quit, printUrl, directory, port, peerPort, updateReady, join);
+            // Older Windows update helpers can pass --headless when launching the replacement.
+            return new LaunchOptions(background || headless, !headless, quit, printUrl, directory, port, peerPort, updateReady, join);
         }
     }
 }

@@ -1,29 +1,60 @@
 using System.Drawing;
+using System.Runtime.InteropServices;
 
 namespace Mango.Host;
 
-internal static class Tray
+internal sealed class Tray : NativeWindow, IDisposable
 {
-    public static void Run(SnapshotFile<LocalSettings> settings, IHostApplicationLifetime lifetime,
-        Action openBrowser, bool openOnStartup)
+    private const uint AddIcon = 0;
+    private const uint ModifyIcon = 1;
+    private const uint DeleteIcon = 2;
+    private const uint FocusIcon = 3;
+    private const uint SetIconVersion = 4;
+    private const uint NotifyMessage = 0x01;
+    private const uint NotifyIcon = 0x02;
+    private const uint NotifyTip = 0x04;
+    private const uint NotifyInfo = 0x10;
+    private const uint ShowTip = 0x80;
+    private const int IconMessage = 0x8001;
+    private const int ContextMenu = 0x007b;
+    private const int DoubleClick = 0x0203;
+    private const int KeyboardSelect = 0x0401;
+    private readonly int taskbarCreated = RegisterWindowMessage("TaskbarCreated");
+    private readonly SnapshotFile<LocalSettings> settings;
+    private ContextMenuStrip? menu;
+    private Action? openBrowser;
+
+    public Tray(SnapshotFile<LocalSettings> settings)
     {
+        this.settings = settings;
         ApplicationConfiguration.Initialize();
+        CreateHandle(new CreateParams { Caption = "Mango notification icon" });
+        if (RegisterIcon())
+            return;
+        Dispose();
+        throw new IOException("Mango could not register its notification-area icon. Launch Mango from the Windows desktop.");
+    }
+
+    public void EnsureIcon()
+    {
+        if (!KeepIcon())
+            throw new IOException("Mango could not restore its Windows notification-area icon.");
+    }
+
+    public void Run(IHostApplicationLifetime lifetime, Action open, bool openOnStartup)
+    {
         using var window = new Control();
         _ = window.Handle;
         using var context = new ApplicationContext();
-        using var menu = new ContextMenuStrip();
-        using var icon = new NotifyIcon
-        {
-            Text = "Mango",
-            Icon = SystemIcons.Application,
-            ContextMenuStrip = menu,
-            Visible = true
-        };
-        menu.Items.Add("Open Mango", null, (_, _) => openBrowser());
-        var role = menu.Items.Add("");
-        menu.Opening += (_, _) => role.Text = settings.Value.Role == LocalRole.Leech
+        using var popup = new ContextMenuStrip();
+        menu = popup;
+        openBrowser = open;
+        popup.Items.Add("Open Mango", null, (_, _) => open());
+        var role = popup.Items.Add("");
+        popup.Opening += (_, _) => role.Text = settings.Value.Role == LocalRole.Leech
             ? "Prefer contributor mode"
             : "Use leech mode";
+        popup.Closed += (_, _) => SendIconMessage(FocusIcon);
         Task<string?>? pendingRoleChange = null;
         role.Click += async (_, _) =>
         {
@@ -31,18 +62,84 @@ internal static class Tray
             pendingRoleChange = Task.Run(() => SwitchRoleAsync(settings));
             var error = await pendingRoleChange;
             pendingRoleChange = null;
-            if (error is not null)
-                icon.ShowBalloonTip(5000, "Mango could not save the role", error, ToolTipIcon.Error);
             role.Enabled = true;
+            if (error is not null)
+                SendIconMessage(ModifyIcon, flags: NotifyInfo, error: error);
         };
-        menu.Items.Add("Quit Mango", null, (_, _) => lifetime.StopApplication());
-        icon.DoubleClick += (_, _) => openBrowser();
+        popup.Items.Add("Quit Mango", null, (_, _) => lifetime.StopApplication());
+        bool iconLost = false;
+        using var iconCheck = new System.Windows.Forms.Timer { Interval = 1000 };
+        iconCheck.Tick += (_, _) =>
+        {
+            if (KeepIcon())
+                return;
+            iconLost = true;
+            lifetime.StopApplication();
+        };
         using var stop = lifetime.ApplicationStopping.Register(() => window.BeginInvoke(context.ExitThread));
+        iconCheck.Start();
         if (openOnStartup)
-            openBrowser();
+            open();
         Application.Run(context);
+        iconCheck.Stop();
+        menu = null;
+        openBrowser = null;
         if (pendingRoleChange?.GetAwaiter().GetResult() is { } error)
             Console.Error.WriteLine($"Mango could not save the role: {error}");
+        if (iconLost)
+            throw new IOException("Mango lost its Windows notification-area icon and could not restore it.");
+    }
+
+    protected override void WndProc(ref Message message)
+    {
+        if (message.Msg == taskbarCreated)
+        {
+            KeepIcon();
+        }
+        else if (message.Msg == IconMessage)
+        {
+            switch (unchecked((ushort)message.LParam.ToInt64()))
+            {
+                case ContextMenu when menu is not null:
+                    var position = message.WParam.ToInt64();
+                    SetForegroundWindow(Handle);
+                    menu.Show(new Point(unchecked((short)position), unchecked((short)(position >> 16))));
+                    return;
+                case DoubleClick or KeyboardSelect:
+                    openBrowser?.Invoke();
+                    return;
+            }
+        }
+        base.WndProc(ref message);
+    }
+
+    public void Dispose()
+    {
+        SendIconMessage(DeleteIcon);
+        DestroyHandle();
+    }
+
+    private bool KeepIcon() => SendIconMessage(ModifyIcon) || RegisterIcon();
+
+    private bool RegisterIcon()
+    {
+        if (!SendIconMessage(AddIcon, flags: NotifyMessage | NotifyIcon | NotifyTip | ShowTip))
+            return false;
+        if (SendIconMessage(SetIconVersion, version: 4))
+            return true;
+        SendIconMessage(DeleteIcon);
+        return false;
+    }
+
+    private bool SendIconMessage(uint command, uint flags = 0, uint version = 0, string? error = null)
+    {
+        var data = new NotifyIconData
+        {
+            Size = (uint)Marshal.SizeOf<NotifyIconData>(), Window = Handle, Id = 1, Flags = flags,
+            Message = IconMessage, Icon = SystemIcons.Application.Handle, Tip = "Mango", Version = version,
+            Info = error, Title = error is null ? null : "Mango could not save the role", InfoFlags = error is null ? 0u : 3u
+        };
+        return Shell_NotifyIconW(command, in data);
     }
 
     private static async Task<string?> SwitchRoleAsync(SnapshotFile<LocalSettings> settings)
@@ -55,9 +152,40 @@ internal static class Tray
             });
             return null;
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or System.Security.SecurityException)
         {
             return error.Message;
         }
     }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct NotifyIconData
+    {
+        public uint Size;
+        public nint Window;
+        public uint Id;
+        public uint Flags;
+        public uint Message;
+        public nint Icon;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Tip;
+        public uint State;
+        public uint StateMask;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string? Info;
+        public uint Version;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 64)] public string? Title;
+        public uint InfoFlags;
+        public Guid Guid;
+        public nint BalloonIcon;
+    }
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool Shell_NotifyIconW(uint command, in NotifyIconData data);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int RegisterWindowMessage(string name);
+
+    [DllImport("user32.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(nint window);
 }

@@ -77,6 +77,8 @@ internal static partial class PeerChecks
             }
             if (uri is null)
                 throw new InvalidOperationException("The packaged WinExe did not return a local session URL.");
+            if (OperatingSystem.IsWindows())
+                WindowsTrayChecks.CheckIcon(host.Id);
             var origin = uri.GetLeftPart(UriPartial.Authority);
             var session = uri.Fragment["#session=".Length..];
             Task<System.Text.Json.JsonElement> LocalCall(string route, object? body = null, string? admin = null, int expected = 200) =>

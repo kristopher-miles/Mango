@@ -25,6 +25,10 @@ One exact model name shares one rating per capability across the network. Aliase
 
 On December 5, 2026, the owner added headless Linux contribution for Debian-based amd64 hosts. New installations and command-line enrollments start as Leech. The local owner can enable contribution through the same provider and inference protocols used on Windows. Models and slots come from provider inventory. Qualify the first deployment with Librarian on Mentat NAS using its dedicated embedding GPU, supervised provider service, existing Mango network, and managed updates.
 
+## Windows notification area · December 10, 2026
+
+A Windows host must register its management icon in the notification area before accepting network traffic. Windows can display it in the hidden-icons area. The host restores the icon if the shell removes it and stops if it cannot restore it. Legacy `--headless` launches and managed updates start a tray host on Windows. Headless operation continues on Linux and macOS.
+
 ## Main changes in the original questionnaire
 
 - Windows first; other peer operating systems later, with API clients unrestricted by operating system.
