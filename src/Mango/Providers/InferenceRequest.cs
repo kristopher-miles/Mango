@@ -134,9 +134,10 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
     public static async Task<InferenceRequest> ReadAsync(InferenceOperation operation, HttpRequest request,
         CancellationToken cancellation)
     {
-        // Inspect chat JSON before applying the general byte bound so attached images
-        // can be handed to the selected model without a transport size cap.
-        long? requestLimit = operation == InferenceOperation.Chat ? null : ProviderLimits.MaxRequestBytes;
+        // Inspect authorized image chat before applying the general byte bound.
+        var imageChatAllowed = operation == InferenceOperation.Chat &&
+            InferenceAccess.Of(request.HttpContext)?.Allows(InferenceScope.ImageInput) != false;
+        long? requestLimit = imageChatAllowed ? null : ProviderLimits.MaxRequestBytes;
         if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
             limit.MaxRequestBodySize = requestLimit;
         if (requestLimit is { } max && request.ContentLength > max)
@@ -164,8 +165,7 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
             var payload = await JsonNode.ParseAsync(request.Body, cancellationToken: cancellation) as JsonObject
                 ?? throw new ProviderFailure(400, "Send a JSON object.");
             var bytes = request.ContentLength ?? Encoding.UTF8.GetByteCount(payload.ToJsonString(WireJson));
-            if (operation == InferenceOperation.Chat && bytes > ProviderLimits.MaxRequestBytes &&
-                !HasChatImage(payload))
+            if (imageChatAllowed && bytes > ProviderLimits.MaxRequestBytes && !HasChatImage(payload))
                 throw new ProviderFailure(413, "The inference request exceeds Mango's request size limit.");
             LogCapture.Of(request.HttpContext)?.ExcludeCredentialFields(payload);
             if (operation is not (InferenceOperation.Chat or InferenceOperation.Embeddings or InferenceOperation.SystemOne))

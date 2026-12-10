@@ -319,6 +319,8 @@ internal static class ProviderChecks
         chatOnly.Items[typeof(InferenceAccess)] = new InferenceAccess(Guid.NewGuid(), "Fixture",
             [InferenceScope.Chat], KeyPriority.Normal, default);
         await Fails(403, async () => await InferenceRequest.ReadAsync(InferenceOperation.Chat, chatOnly.Request, default));
+        chatOnly.Request.ContentLength = ProviderLimits.MaxRequestBytes + 1L;
+        await Fails(413, async () => await InferenceRequest.ReadAsync(InferenceOperation.Chat, chatOnly.Request, default));
     }
 
     private static async Task CheckLmStudioUnloadAsync(ProviderEndpoint endpoint)
