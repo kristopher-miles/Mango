@@ -68,6 +68,8 @@ The hosting program decides whether it can serve a valid request. Mango coordina
 
 **ROUTE-01 — C.** For independent requests on a shared alias, try an eligible idle worker before queueing behind a busy one. Use native capabilities to identify alternatives. Unknown or estimated fit cannot justify leaving a usable worker idle. Preserve scarce placements for requests that need them.
 
+A native model name and a matching alias are both candidates. Exclude peers known to be unreachable and deployments that cannot serve the request. Prefer a native match among otherwise comparable placements. A request may move between compatible deployments after safe ownership settlement. Embedding fallback must preserve dimensions and vector space.
+
 **ROUTE-02 — C, Q17.** A scarce request may outrank a more flexible higher-priority request when the latter has another eligible destination for its next work. This improves the number of requests served by the network without preempting the ongoing request. Otherwise priority and FIFO apply normally.
 
 **ROUTE-03 — C, Q17.** Permit a lower-priority scarce request to wait behind active higher-priority work when that work has another eligible destination for later requests. Let active work finish, reserve the scarce request, and advise the original ingress. Verify authorization, provider capabilities, and actual alternate eligibility before granting the exception.

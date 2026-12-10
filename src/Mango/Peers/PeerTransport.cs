@@ -168,6 +168,8 @@ internal sealed partial class PeerNetwork
         if (!PeerCredentials.IsSecret(digest))
             return;
         RecordContact(peer, true, digest);
+        if (request.Path.Equals("/peer/ping", StringComparison.OrdinalIgnoreCase))
+            _ = OfferReturningPeerUpdateAsync(peer);
         // A ping already belongs to an exchange. Treat only independent work as a reconciliation hint.
         if (request.Path.StartsWithSegments("/peer/key") || request.Path.StartsWithSegments("/peer/inference"))
             QueueMismatch(peer, digest);

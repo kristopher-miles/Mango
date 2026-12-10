@@ -26,7 +26,8 @@ internal sealed record AttemptTicket(Guid Request, Guid Attempt, Guid? Key, stri
 
 internal sealed record PlacementChoice(Guid Node, string Deployment, string? Epoch, bool Loaded, int Slots,
     double? PromptMilliseconds, double? GenerationTokensPerSecond, string ServingEpoch, bool VerifiedFit,
-    long? Context = null, bool Busy = false, bool Displaces = false, bool NodeBusy = false, bool ContextTooSmall = false);
+    long? Context = null, bool Busy = false, bool Displaces = false, bool NodeBusy = false, bool ContextTooSmall = false,
+    bool Exact = false);
 
 internal sealed record AttemptTrace(Guid Attempt, Guid Node, string Deployment, DateTimeOffset Started,
     AttemptState State, int Status, ProviderExecution? Timing = null, string? Reason = null,

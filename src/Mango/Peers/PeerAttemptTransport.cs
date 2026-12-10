@@ -222,15 +222,19 @@ internal sealed partial class PeerNetwork
             DeviceChanged(current) || !current.Nodes.TryGetValue(destination, out var peer) || peer.Removed || Incompatible(destination))
             return new(AttemptState.Rejected, 503, "The selected peer is no longer eligible.");
         var started = clock.GetTimestamp();
+        var attempted = false;
         foreach (var origin in Origins(peer).Distinct())
         {
             var spent = clock.GetElapsedTime(started);
             if ((remaining - spent).TotalMilliseconds < 1)
                 break;
+            attempted = true;
             if (await SubmitToOriginAsync(current, peer, origin, ticket, elapsed + spent, remaining - spent,
                 payload, context, cancellation) is { } result)
                 return result;
         }
+        if (attempted)
+            RecordContact(destination, false, null);
         return new(AttemptState.Rejected, 503, "The selected peer could not be reached within the queue deadline.", Unreachable: true);
     }
 

@@ -37,6 +37,7 @@ if (args is ["--stream-termination-checks"])
 var directory = Directory.CreateTempSubdirectory("mango-check-").FullName;
 try
 {
+    if (args is ["--offline-route-checks"]) { await OfflineRouteChecks.RunAsync(directory); return; }
     if (args is ["--native-stop-crosscheck"])
     {
         await TelemetryPolicyChecks.CheckNativeStopCrosscheckAsync();
@@ -105,6 +106,7 @@ try
     if (args is ["--provider-recovery-checks"]) { await ProviderRecoveryChecks.RunAsync(directory); return; }
     if (args is ["--startup-recovery-checks"]) { await StartupRecoveryChecks.RunAsync(directory); return; }
     await PeerChecks.RunRecoveryAsync(directory);
+    await OfflineRouteChecks.RunAsync(directory);
     await ProviderRecoveryChecks.RunAsync(directory);
     await StartupRecoveryChecks.RunAsync(directory);
     await SettlementChecks.RunAsync(directory);

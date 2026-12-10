@@ -18,6 +18,7 @@ internal sealed partial class PeerNetwork
     private readonly Dictionary<Guid, IngressRequest> ingress = [];
     private readonly Dictionary<Guid, (Guid Node, Guid Suggested)> advice = [];
     private readonly Dictionary<(Guid, string), HostUse> hostUse = [];
+    private readonly Dictionary<Guid, DateTimeOffset> routeProbeAfter = [];
     private readonly Queue<RecentService> recentServices = new();
     private readonly Queue<IngressActivity> recentIngress = new();
     private ITimer? recentRoutingExpiry;
@@ -55,6 +56,7 @@ internal sealed partial class PeerNetwork
         {
             schedulingGeneration++;
             affinity.Clear();
+            routeProbeAfter.Clear();
             advice.Clear();
             recentServices.Clear();
             networkServices.Clear();
@@ -136,15 +138,11 @@ internal sealed partial class PeerNetwork
 
     public object ModelList(InferenceAccess? access)
     {
-        var inventory = Inventory().ToArray();
-        var native = inventory.SelectMany(item => item.Model.ProviderIdentifiers ?? []).ToHashSet(StringComparer.Ordinal);
-        var names = inventory.Where(item => item.Model.LocallyAvailable == true &&
-                item.Model.Operations.Any(operation => access?.Allows(operation) != false))
-            .SelectMany(item => RoutingNames(item.Model, native)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
+        var inventory = Inventory().Where(item => ReachableForRouting(item.Node) && item.Model.LocallyAvailable == true &&
+            item.Model.Operations.Any(operation => access?.Allows(operation) != false)).ToArray();
+        var names = inventory.SelectMany(item => RoutingNames(item.Model)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
         return new { @object = "list", data = names.Select(alias => DescribeModel(alias,
-            inventory.Where(item => item.Model.LocallyAvailable == true &&
-                item.Model.Operations.Any(operation => access?.Allows(operation) != false) &&
-                RoutingNames(item.Model, native).Contains(alias)).Select(item => item.Model).ToArray(), access)).ToArray() };
+            inventory.Where(item => MatchesRouteName(item.Model, alias)).Select(item => item.Model).ToArray(), access)).ToArray() };
     }
 
     internal static object DescribeModel(string alias, ObservedDeployment[] models, InferenceAccess? access = null)
@@ -221,50 +219,50 @@ internal sealed partial class PeerNetwork
             SignalRequests();
             return Task.CompletedTask;
         });
+        var routeTime = limit - clock.GetElapsedTime(age);
+        using var routeTimeout = new CancellationTokenSource(routeTime > TimeSpan.Zero ? routeTime : TimeSpan.Zero, clock);
+        using var routeBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellation, routeTimeout.Token);
         try
         {
             var hint = affinity.Find(identity, payload.Shape, session, prefixes, arrived);
-            var tried = new HashSet<Guid>();
+            var tried = new HashSet<(Guid Node, string Deployment)>();
             var unreachable = new Dictionary<Guid, (Uri[] Origins, string Epoch)>();
             List<ContextRejection>? contextRejections = null;
-            Guid? deferred = null;
+            (Guid Node, string Deployment)? deferred = null;
             var attemptCount = 0;
-            var choices = Candidates(payload.Shape);
+            var choices = await ObserveRouteChoicesAsync(payload.Shape, access.KeyId, routeBudget.Token);
             var searched = false;
-            if (choices.Length == 0 && Ready && IsMember)
-            {
-                await DiscoverMissingAsync(cancellation);
-                searched = true;
-                choices = Candidates(payload.Shape);
-            }
-            choices = await ObserveRouteChoicesAsync(choices, payload.Shape, access.KeyId, cancellation);
             AttemptReply? last = null;
             Guid? suggested = null;
             while (attemptCount < MaxDestinations && limit > clock.GetElapsedTime(age))
             {
                 cancellation.ThrowIfCancellationRequested();
                 var attempt = Guid.NewGuid();
-                var choice = Choose(choices, tried, hint, suggested, item, attempt, limit - clock.GetElapsedTime(age), out var warm);
+                var choice = Choose(choices, tried, unreachable, hint, suggested, item, attempt, limit - clock.GetElapsedTime(age), out var warm);
                 if (choice is null)
                 {
                     if (deferred is { } waiting && tried.Remove(waiting))
                     {
                         deferred = null;
-                        choices = await ObserveRouteChoicesAsync(Candidates(payload.Shape), payload.Shape, access.KeyId, cancellation);
+                        choices = await ObserveRouteChoicesAsync(payload.Shape, access.KeyId, routeBudget.Token);
                         continue;
                     }
-                    if (searched || last is not { Status: >= 500 or 409 } || !Ready || !IsMember)
+                    if (searched || last is { Status: < 500 and not 409 and not 422 } || !Ready || !IsMember)
                         break;
                     searched = true;
-                    await DiscoverMissingAsync(cancellation);
-                    choices = await ObserveRouteChoicesAsync(Candidates(payload.Shape), payload.Shape, access.KeyId, cancellation);
+                    await DiscoverMissingAsync(routeBudget.Token);
+                    choices = await ObserveRouteChoicesAsync(payload.Shape, access.KeyId, routeBudget.Token);
                     foreach (var candidate in choices)
                         if (unreachable.TryGetValue(candidate.Node, out var failed) &&
                             (failed.Epoch != candidate.ServingEpoch || !failed.Origins.SequenceEqual(InferenceOrigins(candidate.Node))))
-                            tried.Remove(candidate.Node);
+                        {
+                            unreachable.Remove(candidate.Node);
+                            tried.RemoveWhere(item => item.Node == candidate.Node);
+                        }
                     continue;
                 }
-                tried.Add(choice.Node);
+                var destination = (choice.Node, choice.Deployment);
+                tried.Add(destination);
                 if (attemptCount > 0) payload.ResetAttemptUsage();
                 SignalRequests();
                 attemptCount++;
@@ -272,7 +270,9 @@ internal sealed partial class PeerNetwork
                 var remaining = limit - elapsed;
                 var here = Snapshot.Self?.Id ?? Guid.Empty;
                 var origins = InferenceOrigins(choice.Node).ToArray();
-                var tryOtherHost = choices.Any(other => !tried.Contains(other.Node) && !other.ContextTooSmall && !other.Busy && !other.Displaces);
+                var tryOtherHost = choices.Any(other => other.Node != choice.Node && ReachableForRouting(other.Node) &&
+                    !unreachable.ContainsKey(other.Node) && !tried.Contains((other.Node, other.Deployment)) &&
+                    !other.ContextTooSmall && !other.Busy && !other.Displaces);
                 var ticket = new AttemptTicket(item.Id, attempt, access.KeyId, choice.Deployment,
                     clock.GetUtcNow() - elapsed, clock.GetUtcNow() + remaining, session, choice.ServingEpoch, source, logGeneration, tryOtherHost,
                     warm && tryOtherHost ? clock.GetUtcNow().AddMilliseconds(Math.Min(WarmWaitMilliseconds, remaining.TotalMilliseconds / 2)) : null,
@@ -283,6 +283,16 @@ internal sealed partial class PeerNetwork
                 {
                     if (choice.Node == here)
                         result = await SubmitLocalAsync(here, ticket, payload, access, context, cancellation);
+                    else if (contacts.GetValueOrDefault(choice.Node) is not { Reachable: true, LastChecked: { } checkedAt } ||
+                        checkedAt < clock.GetUtcNow().AddSeconds(-10))
+                    {
+                        var state = await ProbeRemotePlacementAsync(Snapshot, choice, payload.Shape, access.KeyId, routeBudget.Token);
+                        result = state?.Eligible == true
+                            ? await SubmitPeerAsync(choice.Node, ticket, clock.GetElapsedTime(age), limit - clock.GetElapsedTime(age),
+                                payload, context, cancellation)
+                            : new(AttemptState.Rejected, 503, "The selected peer could not confirm an eligible placement.",
+                                Unreachable: !ReachableForRouting(choice.Node));
+                    }
                     else
                         result = await SubmitPeerAsync(choice.Node, ticket, elapsed, remaining, payload, context, cancellation);
                 }
@@ -329,7 +339,7 @@ internal sealed partial class PeerNetwork
                 if (result is { State: AttemptState.Failed, Status: 422, Reason: ProviderAdapter.ContextLimitExceeded, Epoch: { } epoch } &&
                     new ContextRejection(choice.Node, choice.Deployment, epoch) is { Valid: true } rejection)
                     (contextRejections ??= []).Add(rejection);
-                if (result.Deferred && tryOtherHost) deferred ??= choice.Node;
+                if (result.Deferred && tryOtherHost) deferred ??= destination;
                 if (result.Unreachable)
                     unreachable[choice.Node] = (origins, choice.ServingEpoch);
                 if (!result.Retryable)
@@ -340,8 +350,8 @@ internal sealed partial class PeerNetwork
                 throw new ProviderFailure(last.Status, last.Reason ?? "The inference attempt failed.");
             if (clock.GetElapsedTime(age) >= limit)
                 throw new ProviderFailure(504, "The request expired while waiting for inference.");
-            if (MatchingInventory(payload.Alias).Any(host =>
-                    host.Model.LocallyAvailable == true))
+            if (Candidates(payload.Shape).Length == 0 && Inventory().Any(host => ReachableForRouting(host.Node) &&
+                    host.Model.LocallyAvailable == true && MatchesRouteName(host.Model, payload.Alias)))
                 throw new ProviderFailure(422, "The available deployments do not support this operation, context, or request features.");
             throw new ProviderFailure(503, "No eligible model host has available inference capacity.");
         }
@@ -349,6 +359,11 @@ internal sealed partial class PeerNetwork
         {
             item.Reason = error.Message;
             throw;
+        }
+        catch (OperationCanceledException) when (routeTimeout.IsCancellationRequested && !cancellation.IsCancellationRequested)
+        {
+            item.Reason = "The request expired while waiting for inference.";
+            throw new ProviderFailure(504, item.Reason);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
@@ -377,7 +392,8 @@ internal sealed partial class PeerNetwork
         }
     }
 
-    private PlacementChoice? Choose(PlacementChoice[] choices, HashSet<Guid> tried, RouteAffinity? hint, Guid? suggested, IngressRequest request,
+    private PlacementChoice? Choose(PlacementChoice[] choices, HashSet<(Guid, string)> tried,
+        Dictionary<Guid, (Uri[] Origins, string Epoch)> unreachable, RouteAffinity? hint, Guid? suggested, IngressRequest request,
         Guid attempt, TimeSpan remaining, out bool warm)
     {
         warm = false;
@@ -386,12 +402,13 @@ internal sealed partial class PeerNetwork
         var here = Snapshot.Self?.Id ?? Guid.Empty;
         lock (routing)
         {
-            var available = choices.Where(item => !tried.Contains(item.Node)).Select(item =>
+            var available = choices.Where(item => ReachableForRouting(item.Node) && !unreachable.ContainsKey(item.Node) &&
+                !tried.Contains((item.Node, item.Deployment))).Select(item =>
             {
                 var use = hostUse.GetValueOrDefault((item.Node, item.Deployment));
                 var inFlight = hostUse.Where(entry => entry.Key.Item1 == item.Node).Sum(entry => entry.Value.Active);
                 var concurrent = Math.Max(item.Busy ? 1 : 0, inFlight - item.Slots + 1);
-                var wait = concurrent * (use?.RuntimeMs ?? 1000);
+                var wait = concurrent * Math.Max(1, use?.RuntimeMs ?? 1000);
                 if (use?.AvoidUntil > now)
                     wait += (use.AvoidUntil - now).TotalMilliseconds;
                 return (Placement: item, Wait: wait, NodeBusy: item.NodeBusy || inFlight > 0,
@@ -399,6 +416,7 @@ internal sealed partial class PeerNetwork
             }).OrderBy(item => item.Placement.ContextTooSmall).ThenBy(item => item.Placement.Displaces || item.Wait > 0)
                 .ThenBy(item => item.Placement.Displaces).ThenBy(item => item.Wait > 0)
                 .ThenByDescending(item => item.Placement.VerifiedFit)
+                .ThenByDescending(item => item.Placement.Exact)
                 .ThenByDescending(item => item.Placement.VerifiedFit ? null : item.Placement.Context)
                 .ThenBy(item => item.Wait == 0 && item.NodeBusy)
                 .ThenByDescending(item => item.Wait == 0 ? item.Placement.GenerationTokensPerSecond : null)
@@ -411,7 +429,8 @@ internal sealed partial class PeerNetwork
             var best = available[0];
             if (hint is { Advice: null, Placement.Epoch: { } epoch } && available.FirstOrDefault(item => item.Placement.Node == hint.Placement.Node &&
                 item.Placement.Deployment == hint.Placement.Deployment && item.Placement.Loaded && item.Placement.Epoch == epoch) is { Placement: not null } cached &&
-                !cached.Placement.ContextTooSmall && !cached.Placement.Displaces && ComparableRoute(cached.Placement, best.Placement) &&
+                !cached.Placement.ContextTooSmall && !cached.Placement.Displaces &&
+                (cached.Placement.Exact || !best.Placement.Exact) && ComparableRoute(cached.Placement, best.Placement) &&
                 (cached.Wait == 0 || cached.Wait < Math.Min(WarmWaitMilliseconds, remaining.TotalMilliseconds / 2)))
             {
                 best = cached;
@@ -438,33 +457,82 @@ internal sealed partial class PeerNetwork
         candidate.ContextTooSmall == best.ContextTooSmall && candidate.Displaces == best.Displaces &&
         (candidate.VerifiedFit || !best.VerifiedFit);
 
-    private async Task<PlacementChoice[]> ObserveRouteChoicesAsync(PlacementChoice[] choices, InferenceShape shape, Guid? key,
+    private async Task<PlacementChoice[]> ObserveRouteChoicesAsync(InferenceShape shape, Guid? key,
         CancellationToken cancellation)
     {
+        cancellation.ThrowIfCancellationRequested();
+        var choices = Candidates(shape);
+        var recovery = ProbeOfflineRoutesAsync(shape, choices.Length == 0 ? cancellation : stopping.Token);
+        if (choices.Length == 0)
+        {
+            await recovery;
+            choices = Candidates(shape);
+        }
         if (choices.Select(choice => choice.Node).Distinct().Take(2).Count() < 2)
             return choices;
+
         var current = Snapshot;
         var here = current.Self?.Id ?? Guid.Empty;
         var probes = choices.OrderBy(choice => choice.ContextTooSmall).ThenByDescending(choice => choice.VerifiedFit)
+            .ThenByDescending(choice => choice.Exact)
             .ThenByDescending(choice => choice.GenerationTokensPerSecond).GroupBy(choice => choice.Node)
             .Select(group => group.First()).Take(4);
         var states = await Task.WhenAll(probes.Select(async choice =>
         {
             if (choice.Node == here)
                 return (choice.Node, choice.Deployment, State: await LocalPlacementStateAsync(shape, choice.Deployment, cancellation));
-            Interlocked.Increment(ref placementChecks);
-            var reply = current.Nodes.TryGetValue(choice.Node, out var peer) && !peer.Removed
-                ? await SendAsync<PlacementCheckReply>(current, peer, "inference/eligible", new PlacementCheck(key, choice.Deployment, shape, Routing: true),
-                    cancellation, refresh: true, timeout: TimeSpan.FromMilliseconds(750)) : null;
-            return (choice.Node, choice.Deployment, State: reply?.Body);
+            return (choice.Node, choice.Deployment, State: await ProbeRemotePlacementAsync(current, choice, shape, key, cancellation));
         }));
         var live = states.ToDictionary(state => (state.Node, state.Deployment), state => state.State);
-        return choices.Where(choice => live.GetValueOrDefault((choice.Node, choice.Deployment))?.Eligible != false)
+        return choices.Where(choice => ReachableForRouting(choice.Node) &&
+                (!live.TryGetValue((choice.Node, choice.Deployment), out var state) || state?.Eligible == true))
             .Select(choice => live.GetValueOrDefault((choice.Node, choice.Deployment)) is { Eligible: true } state
             ? choice with { Busy = state.Busy ?? choice.Busy, Displaces = state.Displaces ?? choice.Displaces,
                 NodeBusy = state.NodeBusy ?? choice.NodeBusy, ContextTooSmall = state.ContextTooSmall ?? choice.ContextTooSmall,
                 Loaded = state.Loaded ?? choice.Loaded, Epoch = state.Loaded.HasValue ? state.PlacementEpoch : choice.Epoch } : choice).ToArray();
     }
+
+    private async Task<PlacementCheckReply?> ProbeRemotePlacementAsync(PeerSnapshot current, PlacementChoice choice, InferenceShape shape,
+        Guid? key, CancellationToken cancellation)
+    {
+        if (!current.Nodes.TryGetValue(choice.Node, out var peer) || peer.Removed || !ReachableForRouting(choice.Node))
+            return null;
+        Interlocked.Increment(ref placementChecks);
+        var reply = await SendAsync<PlacementCheckReply>(current, peer, "inference/eligible",
+            new PlacementCheck(key, choice.Deployment, shape, Routing: true), cancellation, refresh: true, timeout: TimeSpan.FromMilliseconds(350));
+        return reply?.Body;
+    }
+
+    private async Task ProbeOfflineRoutesAsync(InferenceShape shape, CancellationToken cancellation)
+    {
+        if (!contacts.Values.Any(contact => !contact.Reachable))
+            return;
+        var current = Snapshot;
+        var peers = Inventory().Where(item => MatchesRouteName(item.Model, shape.Alias) && !ReachableForRouting(item.Node))
+            .Select(item => item.Node).Distinct().ToArray();
+        var now = clock.GetUtcNow();
+        Guid[] due;
+        lock (routing)
+        {
+            due = peers.Where(node => routeProbeAfter.GetValueOrDefault(node) <= now &&
+                contacts.GetValueOrDefault(node)?.LastChecked <= now.AddSeconds(-10))
+                .OrderBy(node => routeProbeAfter.GetValueOrDefault(node)).Take(4).ToArray();
+            foreach (var node in due)
+                routeProbeAfter[node] = now.AddSeconds(10);
+        }
+        try
+        {
+            await Task.WhenAll(due.Select(async node =>
+            {
+                if (current.Nodes.TryGetValue(node, out var peer) && !peer.Removed)
+                    await SendAsync<object>(current, peer, "ping", null, cancellation, refresh: true,
+                        timeout: TimeSpan.FromMilliseconds(750));
+            }));
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+    }
+
+    private bool ReachableForRouting(Guid node) => contacts.GetValueOrDefault(node)?.Reachable != false;
 
     private async Task<AttemptReply> SubmitLocalAsync(Guid origin, AttemptTicket ticket, InferenceRequest payload,
         InferenceAccess access, HttpContext context, CancellationToken cancellation)
@@ -492,53 +560,43 @@ internal sealed partial class PeerNetwork
         return result;
     }
 
-    private IEnumerable<(Guid Node, ObservedDeployment Model, string ServingEpoch)> Inventory()
+    private IEnumerable<(Guid Node, ObservedDeployment Model, string ServingEpoch)> Inventory(bool includeUnavailable = false)
     {
         var view = providers.View;
         var current = Snapshot;
         var here = current.Self?.Id ?? Guid.Empty;
-        if (!serving.Draining)
+        if (includeUnavailable || !serving.Draining)
             foreach (var deployment in view.Models)
                 yield return (here, ObserveDeployment(deployment, view), schedulingEpoch);
         if (!Ready || current.Self is null)
             yield break;
         var sharedModels = current.Records.Models.Where(model => !model.Removed).ToDictionary(model => (model.Owner, model.Deployment));
-        foreach (var catalog in current.Records.Catalogs.Where(item => item.Node != here && !Incompatible(item.Node) && item.SchedulingEpoch is not null && item.Role == LocalRole.Contributor &&
+        foreach (var catalog in current.Records.Catalogs.Where(item => item.Node != here &&
+            (includeUnavailable || !Incompatible(item.Node) && item.SchedulingEpoch is not null && item.Role == LocalRole.Contributor) &&
             current.Nodes.TryGetValue(item.Node, out var node) && !node.Removed))
             foreach (var model in catalog.Models)
-                if ((catalog.ResourceState is null or ContributionState.Contributor) &&
+                if ((includeUnavailable || catalog.ResourceState is null or ContributionState.Contributor) &&
                     sharedModels.TryGetValue((catalog.Node, model.Id), out var shared))
                     yield return (catalog.Node, model.ProviderIdentifiers is not null ? model :
-                        model with { EffectiveAlias = model.EffectiveAlias ?? shared.Alias }, catalog.SchedulingEpoch!);
+                        model with { EffectiveAlias = model.EffectiveAlias ?? shared.Alias }, catalog.SchedulingEpoch ?? "");
     }
 
     private static bool HasProviderIdentifier(ObservedDeployment model, string identifier) =>
         ProviderIdentity.PublicIdentifier(identifier) && model.ProviderIdentifiers?.Contains(identifier, StringComparer.Ordinal) == true;
 
-    private static IEnumerable<string> RoutingNames(ObservedDeployment model, HashSet<string> native)
+    private static IEnumerable<string> RoutingNames(ObservedDeployment model)
     {
         var identifiers = model.ProviderIdentifiers ?? [];
         foreach (var identifier in identifiers)
             if (ProviderIdentity.PublicIdentifier(identifier) && (identifier == identifiers[0] ||
                 identifier == model.EffectiveAlias || !ProviderIdentity.IsInstanceUuid(identifier)))
                 yield return identifier;
-        if (model.EffectiveAlias is { } alias && ProviderIdentity.PublicIdentifier(alias) && !native.Contains(alias))
+        if (model.EffectiveAlias is { } alias && ProviderIdentity.PublicIdentifier(alias) && !identifiers.Contains(alias))
             yield return alias;
     }
 
-    private IEnumerable<(Guid Node, ObservedDeployment Model, string ServingEpoch)> MatchingInventory(string identifier)
-    {
-        var inventory = Inventory().ToArray();
-        return Matches(inventory, identifier);
-    }
-
-    private static IEnumerable<(Guid Node, ObservedDeployment Model, string ServingEpoch)> Matches(
-        (Guid Node, ObservedDeployment Model, string ServingEpoch)[] inventory, string identifier)
-    {
-        if (inventory.Any(item => HasProviderIdentifier(item.Model, identifier)))
-            return inventory.Where(item => HasProviderIdentifier(item.Model, identifier));
-        return inventory.Where(item => string.Equals(item.Model.EffectiveAlias, identifier, StringComparison.OrdinalIgnoreCase));
-    }
+    private static bool MatchesRouteName(ObservedDeployment model, string identifier) =>
+        HasProviderIdentifier(model, identifier) || string.Equals(model.EffectiveAlias, identifier, StringComparison.OrdinalIgnoreCase);
 
     private ObservedDeployment ObserveDeployment(Deployment model, CatalogView view)
     {
@@ -571,17 +629,22 @@ internal sealed partial class PeerNetwork
     private PlacementChoice[] Candidates(InferenceShape shape)
     {
         var catalog = Inventory().ToArray();
-        var models = Matches(catalog, shape.Alias).Where(item => item.Model.LocallyAvailable == true &&
-            item.Model.Operations.Contains(shape.Operation)).OrderBy(item => item.Node).ThenBy(item => item.Model.Id, StringComparer.Ordinal).ToArray();
-        if (models.Length == 0)
-            return [];
-        var canonical = models[0].Model;
-        var choices = models.Where(item => shape.Fits(!item.Model.Loaded && item.Model.DiscoveryInputs is { } discovery
-            ? item.Model.Inputs.Concat(discovery).ToArray() : item.Model.Inputs,
-            item.Model.ClientTools, item.Model.StructuredOutput)).ToArray();
+        var matches = catalog.Where(item => MatchesRouteName(item.Model, shape.Alias) &&
+            item.Model.Operations.Contains(shape.Operation)).ToArray();
+        // Reachability cannot change the requested embedding space.
+        var canonical = shape.Operation == InferenceOperation.Embeddings
+            ? Inventory(includeUnavailable: true).Where(item => MatchesRouteName(item.Model, shape.Alias) &&
+                    item.Model.Operations.Contains(InferenceOperation.Embeddings))
+                .OrderByDescending(item => HasProviderIdentifier(item.Model, shape.Alias))
+                .ThenBy(item => item.Node).ThenBy(item => item.Model.Id, StringComparer.Ordinal).FirstOrDefault().Model
+            : null;
         var busyNodes = catalog.Where(item => item.Model.Busy).Select(item => item.Node).ToHashSet();
-        return choices.Where(item => shape.Operation != InferenceOperation.Embeddings ||
-                item.Model.EmbeddingDimensions == canonical.EmbeddingDimensions && item.Model.EmbeddingSpace == canonical.EmbeddingSpace)
+        return matches.Where(item => ReachableForRouting(item.Node) && item.Model.LocallyAvailable == true &&
+                shape.Fits(!item.Model.Loaded && item.Model.DiscoveryInputs is { } discovery
+                    ? item.Model.Inputs.Concat(discovery).ToArray() : item.Model.Inputs,
+                    item.Model.ClientTools, item.Model.StructuredOutput) &&
+                (canonical is null || item.Model.EmbeddingDimensions == canonical.EmbeddingDimensions &&
+                    item.Model.EmbeddingSpace == canonical.EmbeddingSpace))
             .Select(item =>
             {
                 var timing = item.Model.Workloads?.FirstOrDefault(work => work.Limit.Operation == shape.Operation);
@@ -593,7 +656,7 @@ internal sealed partial class PeerNetwork
                     shape.Items == 1 ? timing?.Slots ?? 1 : 1, timing?.PromptMilliseconds, timing?.GenerationTokensPerSecond,
                     item.ServingEpoch, shape.FitsEstimatedContext(contextBound, item.Model.MediaTokensPerItem), contextBound,
                     busy, residentBusy, busyNodes.Contains(item.Node),
-                    shape.OutputExceedsContext(item.Model.ContextSource, item.Model.Context));
+                    shape.OutputExceedsContext(item.Model.ContextSource, item.Model.Context), HasProviderIdentifier(item.Model, shape.Alias));
             }).ToArray();
     }
 
@@ -601,7 +664,8 @@ internal sealed partial class PeerNetwork
     {
         var here = Snapshot.Self?.Id ?? Guid.Empty;
         return Candidates(shape).Where(item => item.Node != here && !item.ContextTooSmall && !item.Busy && !item.Displaces)
-            .OrderByDescending(item => item.VerifiedFit).ThenBy(item => item.NodeBusy).ThenByDescending(item => item.GenerationTokensPerSecond)
+            .OrderByDescending(item => item.VerifiedFit).ThenByDescending(item => item.Exact)
+            .ThenBy(item => item.NodeBusy).ThenByDescending(item => item.GenerationTokensPerSecond)
             .ThenByDescending(item => item.Loaded).FirstOrDefault()?.Node;
     }
 
@@ -611,7 +675,7 @@ internal sealed partial class PeerNetwork
         var here = current.Self?.Id ?? Guid.Empty;
         var options = Candidates(probe.Shape).Where(item => item.Node != here && (probe.ContextRejections is null ||
             item.Epoch is null || !probe.ContextRejections.Contains(new(item.Node, item.Deployment, item.Epoch)))).OrderBy(item => item.ContextTooSmall)
-            .ThenByDescending(item => item.VerifiedFit).ToArray();
+            .ThenByDescending(item => item.VerifiedFit).ThenByDescending(item => item.Exact).ToArray();
         var uncertain = options.Length > 4;
         foreach (var option in options.Take(4))
             if (current.Nodes.TryGetValue(option.Node, out var peer) && !peer.Removed)

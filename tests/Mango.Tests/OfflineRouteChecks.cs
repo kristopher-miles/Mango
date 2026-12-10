@@ -1,0 +1,161 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Reflection;
+using System.Text;
+using Mango.Host;
+using Mango.Peers;
+using Mango.Providers;
+using Mango.Scheduling;
+using Microsoft.AspNetCore.Http;
+
+internal static class OfflineRouteChecks
+{
+    public static async Task RunAsync(string root)
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(root, "offline-routing")).FullName;
+        var settings = new SnapshotFile<LocalSettings>(Path.Combine(directory, "local-settings.json"), LocalSettings.Validate);
+        await settings.LoadAsync(new LocalSettings());
+        await using var providers = new ProviderCatalog(directory);
+        await providers.InitializeAsync();
+        var clock = new ProviderRecoveryChecks.MaintenanceClock();
+        using var handler = new Handler();
+        await using var network = new PeerNetwork(directory, 53781, providers, settings, time: clock,
+            build: new("0.0.49", 1), peerHandler: handler);
+        await network.InitializeAsync();
+        void Field(string name, object value) => typeof(PeerNetwork).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(network, value);
+        Field("tailnet", new TailnetStatus("fixture-local", [IPAddress.Parse("100.64.0.1")], [], "fixture"));
+        Field("bound", new[] { IPAddress.Parse("100.64.0.1") });
+        var created = await network.CreateAsync(new("offline fixture", "fixture routing password"), default);
+        Field("ready", true);
+        var exact = Guid.NewGuid();
+        var alias = Guid.NewGuid();
+        var revision = created.Identity.Generation;
+        const string name = "qwen4-35b-a3b";
+        ObservedDeployment Model(string id, string native, string? effectiveAlias) => new(id, native, null, null,
+            ["text"], ["text"], [InferenceOperation.Chat], 8192, null, true, false, null, 1, null, "fixture",
+            LocallyAvailable: true, EffectiveAlias: effectiveAlias, EffectiveRatings: [], ProviderIdentifiers: [native]);
+        var exactModel = Model(new string('A', 64), name, null);
+        var aliasModel = Model(new string('B', 64), "qwen4-35b-a3b-ud-iq4_xs", name);
+        var epoch = Guid.NewGuid().ToString("N");
+        var records = network.Snapshot.Records with { Identity = created.Identity,
+            Nodes = [network.Snapshot.Self!, new(exact, "exact-device", "stale exact", "http://100.64.0.2:53781", revision, revision, PeerCredentials.Digest(PeerCredentials.Secret())),
+                new(alias, "alias-device", "ready alias", "http://100.64.0.3:53781", revision, revision, PeerCredentials.Digest(PeerCredentials.Secret()))],
+            Models = [new($"{exact:N}/{exactModel.Id}", exact, exactModel.Id, revision, null, []),
+                new($"{alias:N}/{aliasModel.Id}", alias, aliasModel.Id, revision, name, [])],
+            Catalogs = [new(exact, revision, "stale exact", LocalRole.Contributor, [exactModel], SchedulingEpoch: epoch),
+                new(alias, revision, "ready alias", LocalRole.Contributor, [aliasModel], SchedulingEpoch: epoch)] };
+        Field("snapshot", new PeerSnapshot(network.Snapshot.Disk with { Records = records }, network.Snapshot.Token));
+        var offline = true;
+        var ineligible = false;
+        var busy = false;
+        var dropsBeforeBody = false;
+        var uncertain = false;
+        var exactProbes = 0;
+        var executions = new List<Guid>();
+        var offers = new List<UpdateOffer>();
+        handler.Respond = async request =>
+        {
+            var node = request.RequestUri!.Host == "100.64.0.2" ? exact : alias;
+            if (node == exact) exactProbes++;
+            if (node == exact && offline) throw new HttpRequestException("fixture offline");
+            var path = request.RequestUri.AbsolutePath;
+            var response = new HttpResponseMessage(HttpStatusCode.OK);
+            response.Headers.Add(PeerNetwork.NodeHeader, node.ToString("N"));
+            response.Headers.Add(PeerNetwork.NetworkHeader, created.Identity.Id.ToString("N"));
+            response.Headers.Add("Mango-Release", network.Release.Wire);
+            if (path.EndsWith("/ping")) response.StatusCode = HttpStatusCode.NoContent;
+            else if (path.EndsWith("/update"))
+            {
+                var offer = (await request.Content!.ReadFromJsonAsync<UpdateOffer>(PeerNetwork.Json))!;
+                offers.Add(offer);
+                response.Content = JsonContent.Create(new UpdateReply(offer.DelaySeconds is null ? "Eligible" : "Queued"),
+                    options: PeerNetwork.Json);
+            }
+            else if (path.EndsWith("/eligible"))
+                response.Content = JsonContent.Create(new PlacementCheckReply(node != exact || !ineligible, Busy: node == exact && busy),
+                    options: PeerNetwork.Json);
+            else if (path.EndsWith("/control")) throw new HttpRequestException("fixture uncertain owner");
+            else if (path.EndsWith("/Chat"))
+            {
+                if (node == exact && dropsBeforeBody) throw new HttpRequestException("fixture disconnected before submission");
+                await request.Content!.CopyToAsync(Stream.Null);
+                executions.Add(node);
+                if (uncertain) throw new HttpRequestException("fixture lost after execution");
+                response.Content = new StringContent("{\"id\":\"route-pass\"}", Encoding.UTF8, "application/json");
+            }
+            else response.StatusCode = HttpStatusCode.NoContent;
+            return response;
+        };
+        async Task Chat()
+        {
+            var context = new DefaultHttpContext();
+            context.Items[typeof(InferenceAccess)] = new InferenceAccess(null, null, [], KeyPriority.Normal, default);
+            context.Request.ContentType = "application/json";
+            context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes("{\"model\":\"" + name + "\",\"messages\":[{\"role\":\"user\",\"content\":\"fixture\"}]}"));
+            context.Response.Body = new MemoryStream();
+            await network.RouteAsync(InferenceOperation.Chat, context, default);
+        }
+        await Chat();
+        Check(executions.SequenceEqual([alias]), "offline exact falls back to ready alias with one execution");
+        var probes = exactProbes;
+        await Chat();
+        await Chat();
+        Check(exactProbes == probes && executions.SequenceEqual([alias, alias, alias]), "later requests skip known offline exact");
+        offline = false;
+        clock.Advance(TimeSpan.FromSeconds(11));
+        await Chat();
+        await Chat();
+        Check(executions.Last() == exact, "successful recovery restores exact precedence");
+        busy = true;
+        await Chat();
+        Check(executions.Last() == alias, "an idle alias takes an independent request before a busy exact worker");
+        busy = false;
+        ineligible = true;
+        await Chat();
+        Check(executions.Last() == alias, "ineligible exact exposes valid alias");
+        ineligible = false;
+        dropsBeforeBody = true;
+        var submissions = executions.Count;
+        await Chat();
+        Check(executions.Count == submissions + 1 && executions.Last() == alias, "connection loss after probing falls back before any body is sent");
+        dropsBeforeBody = false;
+        clock.Advance(TimeSpan.FromSeconds(11));
+        await Chat();
+        uncertain = true;
+        var before = executions.Count;
+        try { await Chat(); throw new InvalidOperationException("expected uncertain result"); }
+        catch (ProviderFailure error) when (error.Status == 502) { }
+        Check(executions.Count == before + 1 && executions.Last() == exact, "uncertain owner never duplicates onto alias");
+        var candidates = typeof(PeerNetwork).GetMethod("Candidates", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var embedding = new InferenceShape(name, InferenceOperation.Embeddings, ["text"], false, false, 1, 0, 0, 1, 1, null, null);
+        var catalog = records.Catalogs.Select(row => row with { Models = row.Models.Select(model => model with
+        {
+            Operations = [InferenceOperation.Embeddings], EmbeddingDimensions = 1024,
+            EmbeddingSpace = row.Node == exact ? "exact-space" : "other-space"
+        }).ToArray() }).ToArray();
+        Field("snapshot", new PeerSnapshot(network.Snapshot.Disk with { Records = records with { Catalogs = catalog } }, network.Snapshot.Token));
+        Check(((PlacementChoice[])candidates.Invoke(network, [embedding])!).Length == 0,
+            "offline exact embedding cannot silently switch vector spaces");
+        catalog = catalog.Select(row => row with { Models = row.Models.Select(model => model with { EmbeddingSpace = "exact-space" }).ToArray() }).ToArray();
+        Field("snapshot", new PeerSnapshot(network.Snapshot.Disk with { Records = records with { Catalogs = catalog } }, network.Snapshot.Token));
+        Check(((PlacementChoice[])candidates.Invoke(network, [embedding])!).Length == 1,
+            "compatible embedding space permits reachable alias fallback");
+        using var updates = new ManagedUpdates(directory, "", settings, network, false);
+        network.Updates = updates;
+        network.ObserveRelease(exact, "0.0.48/1");
+        await network.OfferReturningPeerUpdateAsync(exact);
+        network.ObserveRelease(exact, "0.0.48/1");
+        await network.OfferReturningPeerUpdateAsync(exact);
+        network.ObserveRelease(alias, "0.0.48/2");
+        await network.OfferReturningPeerUpdateAsync(alias);
+        Check(offers.SequenceEqual([new UpdateOffer("0.0.49"), new UpdateOffer("0.0.49", 15)]),
+            "returning compatible peers receive one verification and queue offer per retry window");
+        Console.WriteLine("Offline exact/alias, recovery, eligibility, single-owner routing and reconnect update checks passed.");
+    }
+    private static void Check(bool value, string reason) { if (!value) throw new InvalidOperationException(reason); }
+    private sealed class Handler : HttpMessageHandler
+    {
+        public Func<HttpRequestMessage, Task<HttpResponseMessage>> Respond = null!;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation) => Respond(request);
+    }
+}

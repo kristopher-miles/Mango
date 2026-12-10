@@ -5,6 +5,33 @@ namespace Mango.Peers;
 internal sealed partial class PeerNetwork
 {
     internal ManagedUpdates? Updates { get; set; }
+    private readonly Dictionary<Guid, DateTimeOffset> returningUpdateAfter = [];
+
+    internal async Task OfferReturningPeerUpdateAsync(Guid id)
+    {
+        var current = Snapshot;
+        if (!Ready || Updates is null || !current.Nodes.TryGetValue(id, out var peer) || peer.Removed ||
+            peerReleases.GetValueOrDefault(id) is not { Compatible: true, Release: { } remote } ||
+            UpdateManifest.ParseVersion(remote.Version) >= UpdateManifest.ParseVersion(Release.Version))
+            return;
+
+        var now = clock.GetUtcNow();
+        lock (returningUpdateAfter)
+        {
+            if (returningUpdateAfter.GetValueOrDefault(id) > now)
+                return;
+            returningUpdateAfter[id] = now.AddMinutes(5);
+        }
+        try
+        {
+            // Use the existing offer so older peers can catch up after reconnecting.
+            if (await SendAsync<UpdateReply>(current, peer, "update", new UpdateOffer(Release.Version), stopping.Token,
+                    timeout: TimeSpan.FromSeconds(18), recordContact: false) is { Body.State: "Eligible" })
+                await SendAsync<UpdateReply>(current, peer, "update", new UpdateOffer(Release.Version, 15), stopping.Token,
+                    timeout: TimeSpan.FromSeconds(18), recordContact: false);
+        }
+        catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+    }
 
     internal async Task<bool> PredecessorUpdatedAsync(Guid id, string version, CancellationToken cancellation)
     {
