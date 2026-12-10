@@ -189,6 +189,13 @@ internal sealed class StrataAdapter(HttpClient http, ProviderEndpoint endpoint, 
 
     public override Task UnloadAsync(ProviderModel model, CancellationToken cancellation) => StopAsync(cancellation);
 
+    internal void Interrupt()
+    {
+        var owner = job;
+        try { if (owner?.Processes().Length > 0) owner.Terminate(); }
+        catch (ObjectDisposedException) { /* A simultaneous managed stop already closed the job. */ }
+    }
+
     public override async Task StopAsync(CancellationToken cancellation)
     {
         if (!pending && job is null)

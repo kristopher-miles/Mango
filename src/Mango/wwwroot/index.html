@@ -50,6 +50,7 @@
                   <option value="llamaEmbedding">llama.cpp single-model embeddings</option>
                   <option value="llamaRouter">llama.cpp router</option>
                   <option value="strata">Strata</option>
+                  <option value="basalt">Basalt</option>
                   <option value="generic">Generic endpoint</option>
                 </select>
               </label>
@@ -64,8 +65,8 @@
               <label class="checkbox" id="provider-clear-token" hidden><input name="clearToken" type="checkbox"> Clear saved token</label>
             </div>
             <div class="inputs" id="provider-process" hidden>
-              <label>Authorized llama-server path<input name="executable" type="text" maxlength="1024"></label>
-              <label>Local GGUF file path<input name="modelFile" type="text" maxlength="1024"></label>
+              <label><span id="provider-executable-label">Authorized llama-server path</span><input name="executable" type="text" maxlength="1024"></label>
+              <label><span id="provider-model-file-label">Local GGUF file path</span><input name="modelFile" type="text" maxlength="1024"></label>
             </div>
             <div class="inputs" id="provider-strata" hidden>
               <label>Strata installation folder<input name="strataControl" type="text" maxlength="1024" placeholder="Detect automatically"></label>

@@ -20,7 +20,7 @@ internal sealed record EndpointStatus(Guid Id, ProviderProfile Profile, Provider
     [JsonIgnore] public int[]? ExactProcessIds { get; init; }
 
     internal static ProviderProfile WireProfile(ProviderProfile profile) =>
-        profile == ProviderProfile.Strata ? ProviderProfile.Generic : profile;
+        profile is ProviderProfile.Strata or ProviderProfile.Basalt ? ProviderProfile.Generic : profile;
 }
 
 internal sealed record CatalogView(EndpointStatus[] Endpoints, Deployment[] Models, string? Selected, string? RecoveryWarning);
@@ -1153,6 +1153,22 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         var released = new List<ReleasedEndpoint>();
         try
         {
+            var interrupted = new Dictionary<Guid, int?>();
+            if (includeYolo)
+            {
+                // Activity withdrawal cancels the requests and the owned runtimes independently.
+                // A stream that has not unwound must not keep the engines resident.
+                foreach (var (id, adapter) in adapters)
+                {
+                    if (adapter is StrataAdapter strata)
+                        strata.Interrupt();
+                    else if (adapter is BasaltAdapter basalt)
+                    {
+                        interrupted[id] = basalt.OwnedProcessId;
+                        basalt.Interrupt();
+                    }
+                }
+            }
             while (activeModels.Keys.Any(id => includeYolo || !IsYolo(id)) ||
                 View.Endpoints.Any(item => resources?.HasRunning(item.Id, includeYolo) == true))
                 await Task.Delay(100, deadline.Token);
@@ -1169,6 +1185,16 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                             await ReleaseStrataAsync(endpoint.Id, strata, deadline.Token);
                             released.Add(new(endpoint.Id, null));
                         }
+                        continue;
+                    }
+                    if (adapter is BasaltAdapter basalt && includeYolo)
+                    {
+                        var pid = basalt.OwnedProcessId ?? interrupted.GetValueOrDefault(endpoint.Id);
+                        await basalt.StopAsync(deadline.Token);
+                        SettleReleased(endpoint.Id);
+                        await RefreshOneAsync(endpoint.Id, deadline.Token);
+                        if (pid.HasValue)
+                            released.Add(new(endpoint.Id, pid));
                         continue;
                     }
                     var ownedPid = adapter.OwnedProcessId;
@@ -1554,6 +1580,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         ProviderProfile.LmStudio or ProviderProfile.Generic => new LmStudioAdapter(http, endpoint),
         ProviderProfile.UnslothStudio or ProviderProfile.UnslothRun => new UnslothAdapter(http, endpoint),
         ProviderProfile.Strata => new StrataAdapter(http, endpoint, directory, () => { Publish(); SignalRefresh(endpoint.Id); }),
+        ProviderProfile.Basalt => new BasaltAdapter(http, endpoint, () => { Publish(); SignalRefresh(endpoint.Id); }),
         _ => new LlamaAdapter(http, endpoint)
     };
 
@@ -1576,6 +1603,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         ProviderProfile.LmStudio => "http://127.0.0.1:1234",
         ProviderProfile.UnslothStudio or ProviderProfile.UnslothRun => "http://127.0.0.1:8888",
         ProviderProfile.Strata => "http://127.0.0.1:18765",
+        ProviderProfile.Basalt => "http://127.0.0.1:18766",
         _ => "http://127.0.0.1:8080"
     };
 
@@ -1608,6 +1636,16 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         }
         if (endpoint.StrataControl is not null || endpoint.StrataModels is not null)
             throw new ProviderFailure(400, "Strata folders apply only to a Strata registration.");
+        if (endpoint.Profile == ProviderProfile.Basalt)
+        {
+            var local = new Uri(endpoint.Address);
+            if (!OperatingSystem.IsWindows() || endpoint.Mode != ProviderMode.Managed || local.Scheme != "http" || local.Host != "127.0.0.1" ||
+                endpoint.ProtectedToken is not null || !LocalPath(endpoint.Executable) || !LocalPath(endpoint.ModelFile) ||
+                !string.Equals(Path.GetFileName(endpoint.Executable), "basalt.exe", StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(Path.GetExtension(endpoint.ModelFile), ".json", StringComparison.OrdinalIgnoreCase))
+                throw new ProviderFailure(400, "Managed Basalt needs an IPv4 loopback HTTP address and absolute local basalt.exe and JSON configuration paths.");
+            return;
+        }
         if (endpoint.Executable is null && endpoint.ModelFile is null)
             return;
         var uri = new Uri(endpoint.Address);

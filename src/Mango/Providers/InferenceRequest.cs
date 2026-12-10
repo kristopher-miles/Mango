@@ -134,9 +134,12 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
     public static async Task<InferenceRequest> ReadAsync(InferenceOperation operation, HttpRequest request,
         CancellationToken cancellation)
     {
+        // Inspect chat JSON before applying the general byte bound so attached images
+        // can be handed to the selected model without a transport size cap.
+        long? requestLimit = operation == InferenceOperation.Chat ? null : ProviderLimits.MaxRequestBytes;
         if (request.HttpContext.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
-            limit.MaxRequestBodySize = ProviderLimits.MaxRequestBytes;
-        if (request.ContentLength > ProviderLimits.MaxRequestBytes)
+            limit.MaxRequestBodySize = requestLimit;
+        if (requestLimit is { } max && request.ContentLength > max)
             throw new ProviderFailure(413, "The inference request exceeds Mango's request size limit.");
         try
         {
@@ -160,6 +163,10 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
                 throw new ProviderFailure(415, "This operation requires an application/json request body.");
             var payload = await JsonNode.ParseAsync(request.Body, cancellationToken: cancellation) as JsonObject
                 ?? throw new ProviderFailure(400, "Send a JSON object.");
+            var bytes = request.ContentLength ?? Encoding.UTF8.GetByteCount(payload.ToJsonString(WireJson));
+            if (operation == InferenceOperation.Chat && bytes > ProviderLimits.MaxRequestBytes &&
+                !HasChatImage(payload))
+                throw new ProviderFailure(413, "The inference request exceeds Mango's request size limit.");
             LogCapture.Of(request.HttpContext)?.ExcludeCredentialFields(payload);
             if (operation is not (InferenceOperation.Chat or InferenceOperation.Embeddings or InferenceOperation.SystemOne))
                 RequireFields(payload, operation switch
@@ -172,7 +179,7 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
             });
             RequireMediaScope(request.HttpContext, operation, payload);
             var result = new InferenceRequest(operation, RequireIdentifier(String(payload["model"])), payload, null);
-            result.SetShape(request.ContentLength ?? Encoding.UTF8.GetByteCount(payload.ToJsonString(WireJson)));
+            result.SetShape(bytes);
             return result;
         }
         catch (JsonException)
@@ -188,6 +195,12 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
             throw new ProviderFailure(400, "The transcription form is invalid or exceeds the upload limits.");
         }
     }
+
+    private static bool HasChatImage(JsonObject payload) => payload["messages"] is JsonArray messages &&
+        messages.OfType<JsonObject>().Select(message => message["content"]).OfType<JsonArray>()
+            .SelectMany(parts => parts.OfType<JsonObject>()).Any(part => IsChatImage(String(part["type"])));
+
+    private static bool IsChatImage(string? kind) => kind is "image_url" or "input_image" or "image";
 
     private void SetShape(long bytes)
     {
@@ -248,7 +261,8 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
                     foreach (var part in parts.OfType<JsonObject>())
                         Require(String(part["type"]) switch
                         {
-                            "image_url" or "input_image" or "video_url" or "input_video" or "video" => InferenceScope.ImageInput,
+                            var kind when IsChatImage(kind) => InferenceScope.ImageInput,
+                            "video_url" or "input_video" or "video" => InferenceScope.ImageInput,
                             "input_audio" => InferenceScope.AudioInput,
                             _ => null
                         });
@@ -622,10 +636,20 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
                 else if (kind is "input_video" or "video" || part is JsonObject video &&
                     (video.ContainsKey("video_url") || video.ContainsKey("input_video")))
                     throw new ProviderFailure(422, "Use video_url with a video source supported by the destination.");
-                else if (kind is "image_url" or "input_image")
+                else if (IsChatImage(kind))
                 {
-                    var url = part!["image_url"];
-                    RequireInlineMedia(String(url is JsonObject image ? image["url"] : url), "image");
+                    if (kind == "image")
+                    {
+                        if (part!["source"] is not JsonObject source || String(source["type"]) != "base64" ||
+                            (source["media_type"] is { } type && String(type)?.StartsWith("image/", StringComparison.OrdinalIgnoreCase) != true) ||
+                            String(source["data"]) is not { Length: > 0 })
+                            throw new ProviderFailure(422, "Use inline base64 media supported by the selected deployment.");
+                    }
+                    else
+                    {
+                        var url = part!["image_url"];
+                        RequireInlineMedia(String(url is JsonObject image ? image["url"] : url), "image");
+                    }
                     inputs.Add("image");
                     media++;
                 }

@@ -4,7 +4,7 @@ using System.Text.Json.Serialization;
 
 namespace Mango.Providers;
 
-internal enum ProviderProfile { LmStudio, UnslothStudio, UnslothRun, LlamaSingle, LlamaRouter, LlamaEmbedding, Generic, Strata }
+internal enum ProviderProfile { LmStudio, UnslothStudio, UnslothRun, LlamaSingle, LlamaRouter, LlamaEmbedding, Generic, Strata, Basalt }
 internal enum ProviderMode { Attached, Managed }
 internal enum InferenceOperation { Chat, Embeddings, Images, Transcription, Speech, SystemOne }
 internal enum LimitSource { Reported, Configured }

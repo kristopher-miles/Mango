@@ -40,7 +40,7 @@ function providerRecord(endpoint, local) {
     token: "", clearToken: false, configurationRevision: endpoint.configurationRevision }
     : { profile: endpoint.profile, address: endpoint.address, enabled: endpoint.enabled, revision: endpoint.revision };
 }
-function wireProfile(profile) { return profile === "strata" ? "generic" : profile; }
+function wireProfile(profile) { return ["strata", "basalt"].includes(profile) ? "generic" : profile; }
 function providerNeedsAdministration(owner, id, writer) {
   if (!networkView?.identity) return false;
   if (!localOwner(owner)) return true;
@@ -53,19 +53,24 @@ async function providerAction(button, message, work, success = "Updated.") {
 }
 function showProviderAddress(fields) {
   fields.address.required = fields.profile.value === "generic";
-  fields.address.placeholder = fields.profile.value === "generic" ? "Enter provider origin" : fields.profile.value === "strata" ? "http://127.0.0.1:18765" : fields.profile.value === "lmStudio" ? "http://127.0.0.1:1234" : fields.profile.value.startsWith("unsloth") ? "http://127.0.0.1:8888" : "http://127.0.0.1:8080";
+  fields.address.placeholder = fields.profile.value === "generic" ? "Enter provider origin" : fields.profile.value === "strata" ? "http://127.0.0.1:18765" : fields.profile.value === "basalt" ? "http://127.0.0.1:18766" : fields.profile.value === "lmStudio" ? "http://127.0.0.1:1234" : fields.profile.value.startsWith("unsloth") ? "http://127.0.0.1:8888" : "http://127.0.0.1:8080";
 }
 function showProviderFields() {
   const local = localOwner(servingNode), fields = providerForm.elements;
   const strata = fields.profile.value === "strata";
+  const basalt = fields.profile.value === "basalt";
   fields.profile.querySelector('option[value="strata"]').hidden = !local || view?.strataHostAvailable === false;
-  for (const key of ["mode", "token", "clearToken"]) fields[key].closest("label").hidden = !local || strata;
-  fields.clearToken.closest("label").hidden = !local || strata || addingProvider || !selectedProvider()?.credentialReference;
+  fields.profile.querySelector('option[value="basalt"]').hidden = !local || view?.strataHostAvailable === false;
+  for (const key of ["mode", "token", "clearToken"]) fields[key].closest("label").hidden = !local || strata || basalt;
+  fields.clearToken.closest("label").hidden = !local || strata || basalt || addingProvider || !selectedProvider()?.credentialReference;
   fields.enabled.closest("label").hidden = local;
-  document.querySelector("#provider-process").hidden = !local || fields.mode.value !== "managed" || !["llamaSingle", "llamaEmbedding"].includes(fields.profile.value);
+  document.querySelector("#provider-process").hidden = !local || !basalt && (fields.mode.value !== "managed" || !["llamaSingle", "llamaEmbedding"].includes(fields.profile.value));
+  document.querySelector("#provider-executable-label").textContent = basalt ? "Authorized basalt.exe path" : "Authorized llama-server path";
+  document.querySelector("#provider-model-file-label").textContent = basalt ? "Basalt configuration path" : "Local GGUF file path";
   document.querySelector("#provider-strata").hidden = !local || !strata;
   document.querySelector("#provider-help").textContent = strata
     ? "Mango manages a private Strata runtime and reserves this computer while it loads or serves. Loading may briefly slow Windows. Choose a prepared model below."
+    : basalt ? "Mango starts this local Basalt runtime and stops its processes when releasing the model. Use a configuration with one named model."
     : !addingProvider && selectedProvider()?.pendingRegistration
       ? "Review the requested address and choose this computer's permissions before connecting. Credentials stay on this computer."
       : "Enter an address for a generic endpoint. Other profiles have local defaults. Mango saves provider tokens on this computer.";
@@ -98,10 +103,11 @@ providerForm.addEventListener("submit", event => {
   const update = Object.fromEntries(providerFields.map(key => [key, fields[key].value]));
   const process = !document.querySelector("#provider-process").hidden;
   const strata = update.profile === "strata";
+  const ownedRuntime = strata || update.profile === "basalt";
   providerAction(createProviderButton, "Connecting provider…", async () => {
     if (local) {
       const result = await api("providers", { ...update, id: endpoint?.pendingRegistration ? endpoint.id : null,
-        mode: strata ? "managed" : update.mode, token: strata ? null : fields.token.value || null, clearToken: false,
+        mode: ownedRuntime ? "managed" : update.mode, token: ownedRuntime ? null : fields.token.value || null, clearToken: false,
         executable: process ? update.executable : null, modelFile: process ? update.modelFile : null,
         strataControl: strata ? update.strataControl : null, strataModels: strata ? update.strataModels : null });
       servingProvider = result.id;
@@ -164,10 +170,12 @@ function renderProvider() {
       write: async ({ baseline, changes }) => {
         const next = { ...baseline, ...changes };
         if (local) {
-          const process = next.mode === "managed" && ["llamaSingle", "llamaEmbedding"].includes(next.profile);
+          const basalt = next.profile === "basalt";
+          const process = basalt || next.mode === "managed" && ["llamaSingle", "llamaEmbedding"].includes(next.profile);
           const strata = next.profile === "strata";
+          const ownedRuntime = strata || basalt;
           const accepted = await api("providers", { id, ...Object.fromEntries(providerFields.map(name => [name, next[name]])),
-            mode: strata ? "managed" : next.mode, token: strata ? null : next.token || null, clearToken: !strata && next.clearToken, expectedConfiguration: baseline.configurationRevision,
+            mode: ownedRuntime ? "managed" : next.mode, token: ownedRuntime ? null : next.token || null, clearToken: !ownedRuntime && next.clearToken, expectedConfiguration: baseline.configurationRevision,
             executable: process ? next.executable || null : null, modelFile: process ? next.modelFile || null : null,
             strataControl: strata ? next.strataControl || null : null, strataModels: strata ? next.strataModels || null : null });
           if (providerForm.dataset.record === key) fields.token.value = "";

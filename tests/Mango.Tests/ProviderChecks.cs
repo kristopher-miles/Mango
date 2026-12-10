@@ -301,7 +301,24 @@ internal static class ProviderChecks
         }
         var oversized = Context("{}");
         oversized.Request.ContentLength = ProviderLimits.MaxRequestBytes + 1L;
-        await Fails(413, async () => await InferenceRequest.ReadAsync(InferenceOperation.Chat, oversized.Request, default));
+        await Fails(413, async () => await InferenceRequest.ReadAsync(InferenceOperation.Embeddings, oversized.Request, default));
+        const string imageBody = """
+            {"model":"fixture","messages":[{"role":"user","content":[
+              {"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}},
+              {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}]}
+            """;
+        var imageChat = Context(imageBody);
+        imageChat.Request.ContentLength = ProviderLimits.MaxRequestBytes + 1L;
+        using var imageRequest = await InferenceRequest.ReadAsync(InferenceOperation.Chat, imageChat.Request, default);
+        Check(imageRequest.Shape.MediaItems == 2 && imageRequest.Bytes > ProviderLimits.MaxRequestBytes,
+            "chat forwards image input without the general request byte cap");
+        var chatOnly = Context("""
+            {"model":"fixture","messages":[{"role":"user","content":[
+              {"type":"image","source":{"type":"base64","media_type":"image/png","data":"AA=="}}]}]}
+            """);
+        chatOnly.Items[typeof(InferenceAccess)] = new InferenceAccess(Guid.NewGuid(), "Fixture",
+            [InferenceScope.Chat], KeyPriority.Normal, default);
+        await Fails(403, async () => await InferenceRequest.ReadAsync(InferenceOperation.Chat, chatOnly.Request, default));
     }
 
     private static async Task CheckLmStudioUnloadAsync(ProviderEndpoint endpoint)

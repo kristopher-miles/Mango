@@ -7,6 +7,18 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using Mango.Host;
 
+if (args is [WindowsJob.StarterArgument, ..])
+{
+    Environment.ExitCode = await WindowsJob.StartChildAsync(args);
+    return;
+}
+
+if (args is ["--basalt-migration-live", var basaltExecutable, var basaltConfiguration, var strataDirectory, var imageFixture])
+{
+    await BasaltMigrationChecks.RunAsync(basaltExecutable, basaltConfiguration, strataDirectory, imageFixture);
+    return;
+}
+
 if (args is ["--generic-provider-fixture"])
 {
     await GenericProviderChecks.RunFixtureAsync();

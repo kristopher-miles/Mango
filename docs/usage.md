@@ -99,6 +99,12 @@ Choose a prepared text chat model. Use **Served context** to configure a smaller
 
 A managed Strata runtime can occupy an exclusive provider slot, so another request may need to reroute or wait. Close separate conflicting Strata instances through their owning program. **Stop and release computer** also cancels a managed load in progress. Mango follows the [residency policy](requirements/03-resources-and-scheduling.md#model-residency-and-memory-fit) when a request requires a model switch.
 
+### Serve a prepared Basalt model
+
+On Windows, choose **Basalt** in **Serving → Add provider**. Enter the full path to `basalt.exe` and a Basalt JSON configuration with one model and an explicit `alias`. The program directory must be able to find Basalt's CUDA and optional media dependencies. Mango starts its own loopback process with a private per-run credential. Close standalone Basalt instances on the same port before connecting.
+
+For a request that changes between Basalt and Strata, Mango releases the idle engine before loading the requested engine. If activity protection withdraws serving, Mango terminates either owned runtime immediately and then verifies that it exited. Image chat sends the image parts to the serving model for decoding and context accounting.
+
 ### Enable local inference
 
 1. Turn on **Contribute this computer** in **Serving**. The machine can still accept and route requests as an ingress while it is a leech.
