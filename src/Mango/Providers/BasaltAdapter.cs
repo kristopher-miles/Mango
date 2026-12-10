@@ -161,7 +161,45 @@ internal sealed class BasaltAdapter(HttpClient http, ProviderEndpoint endpoint, 
         finally { File.Delete(keyFile); }
     }
 
-    public override Task UnloadAsync(ProviderModel model, CancellationToken cancellation) => StopAsync(cancellation);
+    public override async Task UnloadAsync(ProviderModel model, CancellationToken cancellation)
+    {
+        if (!OwnedProcessId.HasValue)
+            return;
+        // Basalt allows 300 seconds for disk checkpoints, then two 20-second force waits.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        deadline.CancelAfter(TimeSpan.FromMinutes(6));
+        try
+        {
+            using var response = await SendAsync(System.Net.Http.HttpMethod.Post, "/v1/unload",
+                System.Net.Http.Json.JsonContent.Create(new { model = model.NativeId }), deadline.Token);
+            await RequireInferenceSuccessAsync(response, deadline.Token);
+            using var document = JsonDocument.Parse(await ReadBoundedAsync(response.Content,
+                ProviderLimits.MaxControlBytes, deadline.Token));
+            var state = document.RootElement;
+            // v1_status is merged over status; success alone does not establish release.
+            if (state.Text("service") != "basalt" || state.Text("model") != model.NativeId ||
+                state.Get("loaded").ValueKind != JsonValueKind.False ||
+                state.Get("loading").ValueKind != JsonValueKind.False)
+                throw new ProviderFailure(502, "Basalt did not confirm model unload; checkpoint preservation is unverified.");
+            await StopAsync(deadline.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            using var cleanup = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+            await StopAsync(cleanup.Token);
+            if (cancellation.IsCancellationRequested)
+                throw;
+            throw new ProviderFailure(504, "Basalt graceful unload timed out and was forced to stop; checkpoint preservation is unverified.");
+        }
+        catch (JsonException)
+        {
+            throw new ProviderFailure(502, "Basalt returned invalid unload data; checkpoint preservation is unverified.");
+        }
+        catch (ProviderFailure error)
+        {
+            throw new ProviderFailure(error.Status, "Basalt graceful unload failed; checkpoint preservation is unverified. " + error.Message);
+        }
+    }
 
     internal void Interrupt()
     {

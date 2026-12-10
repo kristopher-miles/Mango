@@ -13,6 +13,8 @@ if (args is [WindowsJob.StarterArgument, ..])
     return;
 }
 
+if (args is ["serve", ..]) { await BasaltSwapChecks.FixtureAsync(args); return; }
+
 if (args is ["--basalt-migration-live", var basaltExecutable, var basaltConfiguration, var strataDirectory, var imageFixture])
 {
     await BasaltMigrationChecks.RunAsync(basaltExecutable, basaltConfiguration, strataDirectory, imageFixture);
@@ -91,6 +93,7 @@ try
         return;
     }
     if (args is ["--settlement-checks"]) { await SettlementChecks.RunAsync(directory); return; }
+    if (args is ["--basalt-swap-checks"]) { await BasaltSwapChecks.RunAsync(directory); return; }
     if (args is ["--strata-checks"]) { await StrataChecks.RunAsync(directory); return; }
     if (args is ["--strata-media-checks"]) { StrataChecks.CheckMedia(); await StrataChecks.CheckMediaRestartAsync(directory); await ProviderChecks.RunAsync(); return; }
     if (args is ["--video-checks"]) { await VideoChecks.RunAsync(directory); return; }
@@ -114,6 +117,7 @@ try
     await StrataChecks.CheckMediaRestartAsync(directory);
     await VideoChecks.RunAsync(directory);
     await GenericProviderChecks.RunAsync(directory);
+    await BasaltSwapChecks.RunAsync(directory);
     await PeerChecks.RunAsync(directory);
     await ResourceChecks.RunAsync(directory);
     await TelemetryPolicyChecks.RunAsync(directory);

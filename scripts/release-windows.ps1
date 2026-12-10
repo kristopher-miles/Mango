@@ -6,6 +6,7 @@ param(
     [switch] $WithLinux,
     [switch] $WithMacOS,
     [switch] $Draft,
+    [switch] $Candidate,
     [string] $Dotnet = 'dotnet',
     [string] $Notes = 'Mango for Windows x64. See Install.md in the ZIP.',
     [string] $PublisherKey,
@@ -16,6 +17,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $repository = 'kristopher-miles/Mango'
 $endpoint = "https://api.github.com/repos/$repository/releases"
+if ($Candidate -and ($BuildOnly -or $Draft)) { throw 'Use -Candidate by itself to build and sign without creating a GitHub release or tag.' }
 
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
@@ -40,7 +42,7 @@ try {
     if ($version.Major -gt 65534 -or $version.Minor -gt 65534 -or $version.Build -gt 65534) {
         throw 'This version exceeds the Windows assembly version limit.'
     }
-    if (-not $BuildOnly -and $refs -notcontains "$commit`trefs/heads/main") {
+    if (-not ($BuildOnly -or $Candidate) -and $refs -notcontains "$commit`trefs/heads/main") {
         throw "Push the reviewed commit to $repository main before releasing it."
     }
     [xml] $project = (git show "${commit}:src/Mango/Mango.csproj") -join "`n"
@@ -107,6 +109,8 @@ try {
         }
     }
     finally { $rsa.Dispose() }
+
+    if ($Candidate) { $output; return }
 
     $token = if ($env:GH_TOKEN) { $env:GH_TOKEN } else { $env:GITHUB_TOKEN }
     if (-not $token) {

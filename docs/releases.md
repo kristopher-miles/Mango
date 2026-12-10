@@ -5,6 +5,7 @@ Use PowerShell 7, Git, and the .NET SDK pinned in `global.json`. Push the review
 ```powershell
 ./scripts/release-windows.ps1             # v0.0.1, then v0.0.2, etc.
 ./scripts/release-windows.ps1 -BuildOnly  # build to dist without publishing
+./scripts/release-windows.ps1 -Candidate  # build and sign locally; no GitHub release or tag
 ./scripts/release-windows.ps1 -WithLinux -Draft  # stage signed canary assets in a GitHub draft
 ./scripts/release-windows.ps1 -WithLinux  # also package and sign Linux x64 and arm64
 ./scripts/release-windows.ps1 -WithLinux -WithMacOS  # signed Windows, Linux, and macOS fleet release
@@ -13,6 +14,8 @@ Use PowerShell 7, Git, and the .NET SDK pinned in `global.json`. Push the review
 ```
 
 With `-Draft`, qualify the assets in `dist/v<version>` and install the signed canary. After qualification, publish that same draft from GitHub to distribute the tested bytes.
+
+With `-Candidate`, the same packaging and publisher signature steps produce local test assets from HEAD in `dist/v<version>` without requiring a push. No release or tag is created. Coordinate the proposed version before publishing; retain the tested ZIP and signed metadata for the eventual release.
 
 Use `-Cutoff` only when changing the backend communications protocol. Increase the `MangoProtocolWindow` in `src/Mango/Mango.csproj` by one in the release commit. The script checks the previous tag and requires the flag and the window change together. Version bumps and protocol cutoffs are independent; ordinary feature changes stay in the same window.
 

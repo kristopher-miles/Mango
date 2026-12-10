@@ -1,0 +1,19 @@
+# Managed Basalt swaps
+
+Normal managed unload and scheduler displacement send authenticated `POST /v1/unload` with the configured native alias. Mango waits for the response and requires `service=basalt`, the matching `model`, and explicit `loaded=false` and `loading=false`. Only then does it terminate the remaining HTTP server job, wait for the job to empty, clear ownership, and let the existing catalog lifecycle verification admit the replacement.
+
+The operation has a six-minute deadline. Cancellation or expiry force-stops the job with a separate 15-second cleanup deadline; expiry reports HTTP 504 and unverified checkpoint preservation. HTTP errors, malformed data, or an unconfirmed unload fail the swap and retain ownership for retry or explicit force stop. They never authorize the replacement load. Safety release, process stop, and cancellation retain their existing immediate job termination behavior.
+
+## Basalt v0.7.2 contract
+
+Inspected upstream tag v0.7.2, commit `c696074aa19b348df8efcdf2ce5da31f3a61293e`:
+
+- [handler.py](https://github.com/jesdga95/basalt/blob/c696074aa19b348df8efcdf2ce5da31f3a61293e/serve/handler.py): the authenticated lifecycle handler calls `router.unload(target)` synchronously, rejects busy work, then returns `{ "status": result, **target.v1_status() }`. Mango verifies the merged model state rather than treating a status string or HTTP 200 as proof.
+- [service.py](https://github.com/jesdga95/basalt/blob/c696074aa19b348df8efcdf2ce5da31f3a61293e/serve/service.py): unload takes the FIFO/control locks, refuses running/queued work, calls the engine unload and vision unload, and returns after those calls. `v1_status()` reports model identity, loaded and loading state.
+- [process.py](https://github.com/jesdga95/basalt/blob/c696074aa19b348df8efcdf2ce5da31f3a61293e/serve/engine/process.py): unload calls close; close writes QUIT, flushes/closes stdin and waits for engine exit. With disk conversation caching enabled the QUIT allowance is 300 seconds (otherwise 20), followed by terminate and kill waits of 20 seconds each. Windows terminate/kill is destructive; the API does not report whether escalation occurred.
+- [runtime.cpp](https://github.com/jesdga95/basalt/blob/c696074aa19b348df8efcdf2ce5da31f3a61293e/src/program/serve/runtime.cpp) and [session_engine.cpp](https://github.com/jesdga95/basalt/blob/c696074aa19b348df8efcdf2ce5da31f3a61293e/src/program/serve/session_engine.cpp): normal shutdown spills current and parked conversations and drains disk writes before engine teardown. Dropped writes are recorded in engine logging/statistics, not an unload success certificate.
+- [lifeline.py](https://github.com/jesdga95/basalt/blob/c696074aa19b348df8efcdf2ce5da31f3a61293e/serve/engine/lifeline.py): Windows engine children belong to a kill-on-close job. Killing Mango's enclosing server job before unload completes bypasses that graceful shutdown.
+
+Successful Mango unload confirms the provider completed its unload contract and Mango released its owned job. **It cannot certify disk persistence:** Basalt v0.7.2 can internally escalate or drop checkpoint writes without surfacing that distinction in the HTTP response. Disk cache configuration, capacity, and actual restore behavior must be checked on the RTX host. Mango does not claim that a cache was saved. Stronger persistence guarantees require an upstream durable-flush acknowledgement.
+
+`dotnet run --project tests/Mango.Tests -c Release -- --basalt-swap-checks` uses isolated test processes and checkpoint gates through `PreparePlacementAsync` and `ManageAsync`. It tests two-endpoint displacement, delayed checkpoint completion, ownership cleanup, HTTP/malformed state failures, cancellation of a hung unload, and safety force stop without touching installed providers or model packs.
