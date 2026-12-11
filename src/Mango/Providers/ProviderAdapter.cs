@@ -15,6 +15,7 @@ internal abstract class ProviderAdapter(HttpClient http, ProviderEndpoint endpoi
     internal const string TemporarilyUnavailable = "The provider is temporarily unavailable.";
     internal const string ContextLimitExceeded = "The provider rejected the request because it exceeds its context limit.";
     protected ProviderEndpoint Endpoint { get; } = endpoint;
+    protected virtual Uri RequestAddress => new(Endpoint.Address);
     protected bool Managed => Endpoint.Mode == ProviderMode.Managed;
     public virtual int? OwnedProcessId => null;
     protected virtual string? Bearer => Endpoint.ProtectedToken is { } token ? ProviderSecrets.Open(token) : null;
@@ -90,7 +91,7 @@ internal abstract class ProviderAdapter(HttpClient http, ProviderEndpoint endpoi
     protected async Task<HttpResponseMessage> SendAsync(HttpMethod method, string path, HttpContent? content,
         CancellationToken cancellation)
     {
-        using var request = new HttpRequestMessage(method, new Uri(new Uri(Endpoint.Address), path)) { Content = content };
+        using var request = new HttpRequestMessage(method, new Uri(RequestAddress, path)) { Content = content };
         if (Bearer is { } bearer)
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearer);
         try

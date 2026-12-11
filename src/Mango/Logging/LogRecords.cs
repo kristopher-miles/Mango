@@ -32,6 +32,44 @@ internal sealed record LogConfiguration(LogEpoch Epoch, LogPolicy Policy, Guid N
 internal sealed record LogPayload(long Bytes, long Stored, bool Exact, string? MediaType);
 internal sealed record LogRoute(Guid Attempt, Guid Node, string? Name, string Deployment, string Outcome, int Status,
     string? Reason, double? QueueMilliseconds, double? LoadMilliseconds);
+internal sealed record LogRouteDecision(int Round, string Stage, Guid? Node, string? Name, string? Deployment, string Reason)
+{
+    [JsonIgnore]
+    public bool Valid => Round is >= 0 and <= 32 && Stage is { Length: > 0 and <= 32 } &&
+        Name is not { Length: > 100 } && Deployment is not { Length: > 128 } && Reason is { Length: > 0 and <= 240 };
+}
+internal sealed record LogRouting(string[] Inputs, bool Tools, bool Structured, long PromptUnits, int OutputLimit,
+    string? End, int Omitted, LogRouteDecision[] Decisions)
+{
+    public const int MaxDecisions = 64;
+    [JsonIgnore]
+    public bool Valid => Inputs is { Length: <= 4 } && Inputs.All(input => input is "text" or "image" or "audio" or "video") &&
+        PromptUnits >= 0 && OutputLimit >= 0 && End is not { Length: > 600 } && Omitted >= 0 &&
+        Decisions is { Length: <= MaxDecisions } && Decisions.All(decision => decision is { Valid: true });
+}
+
+internal sealed class RoutingLog
+{
+    private readonly Queue<LogRouteDecision> decisions = new();
+    private int omitted;
+    public int Round { get; set; }
+    public string? End { get; set; }
+
+    public void Add(string stage, string reason, Guid? node = null, string? name = null, string? deployment = null)
+    {
+        if (decisions.Count == LogRouting.MaxDecisions)
+        {
+            decisions.Dequeue();
+            omitted++;
+        }
+        decisions.Enqueue(new(Round, stage, node, name is { Length: > 100 } ? name[..100] : name,
+            deployment, reason.Length > 240 ? reason[..240] : reason));
+    }
+
+    public LogRouting Finish(InferenceShape shape, string? reason) =>
+        new(shape.Inputs, shape.Tools, shape.Structured, shape.PromptUnits, shape.OutputUnits,
+            End ?? (reason is { Length: > 600 } ? reason[..600] : reason), omitted, decisions.ToArray());
+}
 
 internal sealed record LogEntry(Guid Id, LogKind Kind, DateTimeOffset At, Guid Node, string? NodeName,
     long Sequence = 0, Guid? Request = null, Guid? Attempt = null, Guid? Ingress = null, string? IngressName = null,
@@ -45,7 +83,8 @@ internal sealed record LogEntry(Guid Id, LogKind Kind, DateTimeOffset At, Guid N
     double? ElapsedMilliseconds = null,
     double? TokensPerSecond = null, int? Items = null, long? RequestedPixels = null, double? AudioSeconds = null,
     LogRoute[]? Routes = null, LogPayload? Input = null, LogPayload? Output = null,
-    DateTimeOffset? CompletedAt = null, RequestUsage? Usage = null, DateTimeOffset? RequestArrived = null);
+    DateTimeOffset? CompletedAt = null, RequestUsage? Usage = null, DateTimeOffset? RequestArrived = null,
+    LogRouting? Routing = null);
 
 internal sealed record LogWindow(DateOnly Day, DateTimeOffset Start, DateTimeOffset End)
 {

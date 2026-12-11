@@ -412,6 +412,7 @@ internal sealed partial class PeerNetwork
             if (entry is null || entry.Id == Guid.Empty || entry.Node != node || !Enum.IsDefined(entry.Kind) ||
                 entry.At < window.Start || entry.At >= window.End || entry.Sequence <= after ||
                 entry.Routes is { Length: > MaxDestinations } || entry.Reason is { Length: > 600 } ||
+                entry.Routing is { Valid: false } ||
                 entry.Input?.Stored is < 0 or > ProviderLimits.MaxRequestBytes ||
                 entry.Output?.Stored is < 0 or > ProviderLimits.MaxRequestBytes)
                 return false;

@@ -66,7 +66,7 @@ function activityRows(snapshot, entries) {
       source: log?.source || ingress?.source || s?.source || a?.source,
       priority: log?.priority || ingress?.priority || s?.priority || a?.priority,
       reason: log?.reason || ingress?.reason || last?.reason || s?.reason || a?.reason,
-      status: log?.status ?? a?.status, routes: routes.length ? routes.map(r => {
+      status: log?.status ?? a?.status, routing: log?.routing, routes: routes.length ? routes.map(r => {
         const leg = g.attempts.get(r.attempt);
         return { ...leg?.log, ...leg?.serving, ...r, queueMilliseconds: r.queueMilliseconds ?? leg?.serving?.queueMilliseconds ?? leg?.log?.queueMilliseconds,
           loadMilliseconds: r.loadMilliseconds ?? leg?.serving?.loadMilliseconds ?? leg?.log?.loadMilliseconds };
@@ -189,6 +189,20 @@ function fillActivityDetail(row) {
     lines.push([item.routes.length > 1 && "Attempt " + (i + 1), name, r.deployment, r.state || r.outcome,
       wait != null && "Queue " + activityDuration(wait), r.loadMilliseconds != null && "Load " + activityDuration(r.loadMilliseconds),
       r.elapsedMilliseconds != null && "Serving time " + activityDuration(r.elapsedMilliseconds), r.reason].filter(Boolean).join(" · "));
+  }
+  if (item.routing) {
+    const routing = item.routing;
+    const requirements = [...routing.inputs, routing.tools && "Tool calls", routing.structured && "Structured response",
+      routing.promptUnits > 0 && routing.promptUnits.toLocaleString() + " estimated prompt units",
+      routing.outputLimit > 0 && routing.outputLimit.toLocaleString() + " output token limit"].filter(Boolean);
+    if (requirements.length) lines.push("Routing requirements · " + requirements.join(" · "));
+    if (routing.omitted) lines.push(routing.omitted + " earlier routing decisions omitted");
+    for (const decision of routing.decisions) {
+      const name = decision.name || memberNames.get(decision.node) || decision.node;
+      lines.push([decision.round && "Placement check " + decision.round, decision.stage, name, decision.deployment,
+        decision.reason].filter(Boolean).join(" · "));
+    }
+    if (routing.end) lines.push(routing.end);
   }
   lines.push("Request " + item.id);
   lines.forEach((line, index) => {

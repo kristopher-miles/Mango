@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Net;
+using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Mango.Host;
@@ -14,10 +16,13 @@ internal sealed class BasaltAdapter(HttpClient http, ProviderEndpoint endpoint, 
     private Process? starter;
     private string? bearer;
     private string? generation;
+    private Uri? listeningAddress;
     private volatile int allocationFailed;
 
     private sealed record Setup(string Model, string Pack, int Context, bool Vision);
     protected override string? Bearer => bearer;
+    protected override Uri RequestAddress => Volatile.Read(ref listeningAddress)
+        ?? throw new ProviderFailure(503, TemporarilyUnavailable);
     public override bool ValidatesChatContext => true;
 
     internal int[] ProcessIds()
@@ -93,11 +98,19 @@ internal sealed class BasaltAdapter(HttpClient http, ProviderEndpoint endpoint, 
         if (OwnedProcessId.HasValue && (await InspectAsync(cancellation)).Models[0].Instances.Length != 0)
             return;
         await StopAsync(cancellation);
-        var address = new Uri(Endpoint.Address);
-        using (var probe = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, address.Port) { ExclusiveAddressUse = true })
+        var address = new UriBuilder(Endpoint.Address);
+        try
         {
-            try { probe.Start(); }
-            catch (System.Net.Sockets.SocketException) { throw new ProviderFailure(409, "The private Basalt port is already in use."); }
+            try { address.Port = ProbePort(address.Port); }
+            catch (SocketException error) when (error.SocketErrorCode is SocketError.AddressAlreadyInUse or SocketError.AccessDenied)
+            {
+                address.Port = ProbePort(0);
+            }
+        }
+        catch (SocketException error)
+        {
+            throw new ProviderFailure(503, $"Basalt could not get a private loopback port ({error.SocketErrorCode}).",
+                code: "load_rejected");
         }
         var keyFile = Path.GetTempFileName();
         try
@@ -133,6 +146,7 @@ internal sealed class BasaltAdapter(HttpClient http, ProviderEndpoint endpoint, 
                 starter.BeginErrorReadLine();
                 starter.BeginOutputReadLine();
                 generation = Guid.NewGuid().ToString("N");
+                Volatile.Write(ref listeningAddress, address.Uri);
                 starter.StandardInput.BaseStream.WriteByte((byte)'1');
                 starter.StandardInput.Close();
             }
@@ -161,6 +175,13 @@ internal sealed class BasaltAdapter(HttpClient http, ProviderEndpoint endpoint, 
         finally { File.Delete(keyFile); }
     }
 
+    private static int ProbePort(int preferred)
+    {
+        using var probe = new TcpListener(IPAddress.Loopback, preferred) { ExclusiveAddressUse = true };
+        probe.Start();
+        return ((IPEndPoint)probe.LocalEndpoint).Port;
+    }
+
     public override Task UnloadAsync(ProviderModel model, CancellationToken cancellation) => StopAsync(cancellation);
 
     internal void Interrupt()
@@ -184,6 +205,7 @@ internal sealed class BasaltAdapter(HttpClient http, ProviderEndpoint endpoint, 
             job?.Dispose();
             job = null;
             bearer = generation = null;
+            Volatile.Write(ref listeningAddress, null);
         }
         changed();
     }

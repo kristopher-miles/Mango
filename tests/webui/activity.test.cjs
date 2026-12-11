@@ -62,6 +62,26 @@ test("Activity keeps client identity and distinguishes buffered estimates from s
   assert.deepEqual(old.source, source);
 });
 
+test("expanded request history displays the reason a candidate was excluded", () => {
+  const fs = require("node:fs"), vm = require("node:vm");
+  const context = vm.createContext({
+    module: { exports: {} }, memberNames: new Map(), requestSource: () => "",
+    element: () => ({}), setText: (node, value) => { node.textContent = value; }
+  });
+  vm.runInContext(fs.readFileSync(require.resolve("../../src/Mango/wwwroot/activity.js"), "utf8"), context);
+  const [item] = activityRows(empty, [{
+    kind: "request", id: "req", outcome: "completed", at: started, routing: {
+      inputs: ["text"], tools: true, structured: true, outputLimit: 32, omitted: 0,
+      end: "The selected deployment completed the request.",
+      decisions: [{ round: 1, stage: "Placement probe", name: "Luna", reason: "Structured responses are unavailable." }]
+    }
+  }]);
+  const detail = { children: [], append(node) { this.children.push(node); } };
+  context.fillActivityDetail({ activityItem: item, lastElementChild: detail });
+  assert.ok(detail.children.some(child => child.textContent.includes("Luna · Structured responses are unavailable.")));
+  assert.ok(detail.children.some(child => child.textContent.includes("Structured response")));
+});
+
 test("identical feed frames and history polls schedule no redraw, including after navigation", () => {
   const fs = require("node:fs"), vm = require("node:vm");
   const jobs = [];

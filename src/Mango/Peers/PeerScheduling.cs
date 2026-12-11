@@ -10,6 +10,8 @@ internal sealed partial class PeerNetwork
 {
     private const int MaxIngress = 512;
     private const int MaxDestinations = 12;
+    private const int WarmResponseSeconds = 30;
+    private const int ColdResponseSeconds = 60;
     private const long MaxIngressBytes = 384L * 1024 * 1024;
     private readonly ServingQueue serving = new(providers, time);
     private readonly string schedulingEpoch = Guid.NewGuid().ToString("N");
@@ -174,6 +176,7 @@ internal sealed partial class PeerNetwork
         var arrived = clock.GetUtcNow();
         var age = clock.GetTimestamp();
         var log = LogCapture.Of(context);
+        var routingLog = log is null ? null : new RoutingLog();
         var logGeneration = log is null ? Logs.Configuration.Epoch.Generation : log.Generation;
         var limit = TimeSpan.FromSeconds(QueueWaitSeconds);
         if (providers.Resources is { } resources)
@@ -205,8 +208,10 @@ internal sealed partial class PeerNetwork
             generation = schedulingGeneration;
         }
         SignalRequests();
+        Action? stopResponseTimer = null;
         context.Response.OnStarting(() =>
         {
+            Interlocked.Exchange(ref stopResponseTimer, null)?.Invoke();
             lock (routing)
             {
                 item.OutputStarted = true;
@@ -230,7 +235,7 @@ internal sealed partial class PeerNetwork
             List<ContextRejection>? contextRejections = null;
             (Guid Node, string Deployment)? deferred = null;
             var attemptCount = 0;
-            var choices = await ObserveRouteChoicesAsync(payload.Shape, access.KeyId, routeBudget.Token);
+            var choices = await ObserveRouteChoicesAsync(payload.Shape, access.KeyId, routeBudget.Token, routingLog);
             var searched = false;
             AttemptReply? last = null;
             Guid? suggested = null;
@@ -238,27 +243,31 @@ internal sealed partial class PeerNetwork
             {
                 cancellation.ThrowIfCancellationRequested();
                 var attempt = Guid.NewGuid();
-                var choice = Choose(choices, tried, unreachable, hint, suggested, item, attempt, limit - clock.GetElapsedTime(age), out var warm);
+                var choice = Choose(choices, tried, unreachable, hint, suggested, item, attempt, limit - clock.GetElapsedTime(age),
+                    routingLog, out var warm);
                 if (choice is null)
                 {
-                    if (deferred is { } waiting && tried.Remove(waiting))
+                    if (!searched && last is not { Status: < 500 and not 409 and not 422 } && Ready && IsMember)
                     {
-                        deferred = null;
-                        choices = await ObserveRouteChoicesAsync(payload.Shape, access.KeyId, routeBudget.Token);
+                        searched = true;
+                        routingLog?.Add("Discovery", "No untried candidate could be selected. Refreshing known placements.");
+                        await DiscoverMissingAsync(routeBudget.Token);
+                        choices = await ObserveRouteChoicesAsync(payload.Shape, access.KeyId, routeBudget.Token, routingLog);
+                        foreach (var candidate in choices)
+                            if (unreachable.TryGetValue(candidate.Node, out var failed) &&
+                                (failed.Epoch != candidate.ServingEpoch || !failed.Origins.SequenceEqual(InferenceOrigins(candidate.Node))))
+                            {
+                                unreachable.Remove(candidate.Node);
+                                tried.RemoveWhere(item => item.Node == candidate.Node);
+                            }
                         continue;
                     }
-                    if (searched || last is { Status: < 500 and not 409 and not 422 } || !Ready || !IsMember)
+                    if (deferred is not { } waiting || !tried.Remove(waiting))
                         break;
-                    searched = true;
-                    await DiscoverMissingAsync(routeBudget.Token);
-                    choices = await ObserveRouteChoicesAsync(payload.Shape, access.KeyId, routeBudget.Token);
-                    foreach (var candidate in choices)
-                        if (unreachable.TryGetValue(candidate.Node, out var failed) &&
-                            (failed.Epoch != candidate.ServingEpoch || !failed.Origins.SequenceEqual(InferenceOrigins(candidate.Node))))
-                        {
-                            unreachable.Remove(candidate.Node);
-                            tried.RemoveWhere(item => item.Node == candidate.Node);
-                        }
+                    deferred = null;
+                    routingLog?.Add("Reconsidered", "The other known placements have been exhausted.",
+                        waiting.Node, RouteNodeName(waiting.Node), waiting.Deployment);
+                    choices = await ObserveRouteChoicesAsync(payload.Shape, access.KeyId, routeBudget.Token, routingLog);
                     continue;
                 }
                 var destination = (choice.Node, choice.Deployment);
@@ -273,31 +282,65 @@ internal sealed partial class PeerNetwork
                 var tryOtherHost = choices.Any(other => other.Node != choice.Node && ReachableForRouting(other.Node) &&
                     !unreachable.ContainsKey(other.Node) && !tried.Contains((other.Node, other.Deployment)) &&
                     !other.ContextTooSmall && !other.Busy && !other.Displaces);
+                routingLog?.Add("Submitted", tryOtherHost ? "Another host is eligible to start without waiting or swapping."
+                    : "No other host was confirmed ready to start immediately.", choice.Node, RouteNodeName(choice.Node), choice.Deployment);
                 var ticket = new AttemptTicket(item.Id, attempt, access.KeyId, choice.Deployment,
                     clock.GetUtcNow() - elapsed, clock.GetUtcNow() + remaining, session, choice.ServingEpoch, source, logGeneration, tryOtherHost,
                     warm && tryOtherHost ? clock.GetUtcNow().AddMilliseconds(Math.Min(WarmWaitMilliseconds, remaining.TotalMilliseconds / 2)) : null,
                     contextRejections?.ToArray());
                 var started = clock.GetTimestamp();
                 var result = new AttemptReply(AttemptState.Uncertain, 503, "The attempt ended without a confirmed result.");
+                using var noResponse = tryOtherHost && remaining > TimeSpan.FromSeconds(2) ? new CancellationTokenSource() : null;
+                using var attemptWait = noResponse is null ? null : CancellationTokenSource.CreateLinkedTokenSource(cancellation, noResponse.Token);
+                var attemptCancellation = attemptWait?.Token ?? cancellation;
+                if (noResponse is not null)
+                {
+                    var responded = 0;
+                    var timer = clock.CreateTimer(_ =>
+                    {
+                        if (Interlocked.Exchange(ref responded, 1) == 0)
+                            CancelResponseWait(noResponse);
+                    }, null,
+                        TimeSpan.FromSeconds(Math.Min(choice.Loaded ? WarmResponseSeconds : ColdResponseSeconds, remaining.TotalSeconds / 3)),
+                        Timeout.InfiniteTimeSpan);
+                    stopResponseTimer = () =>
+                    {
+                        Interlocked.Exchange(ref responded, 1);
+                        timer.Dispose();
+                    };
+                }
                 try
                 {
                     if (choice.Node == here)
-                        result = await SubmitLocalAsync(here, ticket, payload, access, context, cancellation);
+                        result = await SubmitLocalAsync(here, ticket, payload, access, context, attemptCancellation);
                     else if (contacts.GetValueOrDefault(choice.Node) is not { Reachable: true, LastChecked: { } checkedAt } ||
                         checkedAt < clock.GetUtcNow().AddSeconds(-10))
                     {
                         var state = await ProbeRemotePlacementAsync(Snapshot, choice, payload.Shape, access.KeyId, routeBudget.Token);
+                        if (routingLog is not null)
+                            LogPlacementProbe(routingLog, choice.Node, choice.Deployment, state);
                         result = state?.Eligible == true
                             ? await SubmitPeerAsync(choice.Node, ticket, clock.GetElapsedTime(age), limit - clock.GetElapsedTime(age),
-                                payload, context, cancellation)
-                            : new(AttemptState.Rejected, 503, "The selected peer could not confirm an eligible placement.",
+                                payload, context, attemptCancellation)
+                            : new(AttemptState.Rejected, 503, state?.Reason ?? "The selected peer could not confirm an eligible placement.",
                                 Unreachable: !ReachableForRouting(choice.Node));
                     }
                     else
-                        result = await SubmitPeerAsync(choice.Node, ticket, elapsed, remaining, payload, context, cancellation);
+                        result = await SubmitPeerAsync(choice.Node, ticket, elapsed, remaining, payload, context, attemptCancellation);
+                    if (noResponse?.IsCancellationRequested == true && !cancellation.IsCancellationRequested &&
+                        !context.Response.HasStarted && !result.LoadFailed && result.Retryable)
+                        result = result with { Reason = "The serving attempt stopped after making no response progress in time.", Deferred = true };
+                }
+                catch (OperationCanceledException) when (noResponse?.IsCancellationRequested == true && !cancellation.IsCancellationRequested &&
+                    choice.Node != here && !context.Response.HasStarted)
+                {
+                    result = new(AttemptState.Rejected, 504, "The selected peer did not respond before submission in time.", Deferred: true);
                 }
                 finally
                 {
+                    Interlocked.Exchange(ref stopResponseTimer, null)?.Invoke();
+                    routingLog?.Add("Attempt result", $"HTTP {result.Status}, {result.State}. {result.Reason}".TrimEnd(),
+                        choice.Node, RouteNodeName(choice.Node), choice.Deployment);
                     lock (routing)
                     {
                         item.OutputStarted |= context.Response.HasStarted;
@@ -312,16 +355,17 @@ internal sealed partial class PeerNetwork
                             var measured = result.Timing?.Elapsed.TotalMilliseconds ?? clock.GetElapsedTime(started).TotalMilliseconds;
                             use.RuntimeMs = use.RuntimeMs is { } prior ? (prior * 3 + measured) / 4 : measured;
                         }
-                        if (result.State == AttemptState.Rejected)
+                        if (result.Retryable)
                         {
                             use.Failures = Math.Min(5, use.Failures + 1);
-                            use.AvoidUntil = clock.GetUtcNow().AddMilliseconds(125 << use.Failures);
+                            use.AvoidUntil = clock.GetUtcNow().AddMilliseconds((result.LoadFailed ? 5000 : 125) << use.Failures);
                         }
                     }
                     SignalRequests();
                 }
                 if (result.State == AttemptState.Completed)
                 {
+                    if (routingLog is not null) routingLog.End = "The selected deployment completed the request.";
                     lock (routing)
                         if (generation == schedulingGeneration)
                             affinity.Remember(new(item.Id, identity, payload.Alias, operation, session, prefixes.LastOrDefault(),
@@ -332,6 +376,7 @@ internal sealed partial class PeerNetwork
                 cancellation.ThrowIfCancellationRequested();
                 if (item.OutputStarted)
                 {
+                    if (routingLog is not null) routingLog.End = "Rerouting stopped because output had already started.";
                     context.Abort();
                     return;
                 }
@@ -343,13 +388,28 @@ internal sealed partial class PeerNetwork
                 if (result.Unreachable)
                     unreachable[choice.Node] = (origins, choice.ServingEpoch);
                 if (!result.Retryable)
+                {
+                    if (routingLog is not null)
+                        routingLog.End = result.State == AttemptState.Uncertain
+                            ? "Rerouting stopped because Mango could not confirm the previous execution owner had stopped."
+                            : "The serving response was final and did not permit a retry.";
                     break;
+                }
+                routingLog?.Add("Retry", "The serving attempt ended safely before output. Checking other viable deployments.");
                 suggested = result.SuggestedNode;
+                if (limit > clock.GetElapsedTime(age))
+                    choices = await ObserveRouteChoicesAsync(payload.Shape, access.KeyId, routeBudget.Token, routingLog);
             }
-            if (last is not null && (last.State != AttemptState.Rejected || clock.GetElapsedTime(age) < limit))
+            if (routingLog is not null)
+                routingLog.End ??= clock.GetElapsedTime(age) >= limit ? "The original request deadline expired before another attempt could start."
+                    : attemptCount >= MaxDestinations ? "The request reached Mango's attempt limit."
+                    : "No eligible untried deployment remained.";
+            if (last is { Retryable: false })
                 throw new ProviderFailure(last.Status, last.Reason ?? "The inference attempt failed.");
             if (clock.GetElapsedTime(age) >= limit)
                 throw new ProviderFailure(504, "The request expired while waiting for inference.");
+            if (last is not null)
+                throw new ProviderFailure(last.Status, last.Reason ?? "The inference attempt failed.");
             if (Candidates(payload.Shape).Length == 0 && Inventory().Any(host => ReachableForRouting(host.Node) &&
                     host.Model.LocallyAvailable == true && MatchesRouteName(host.Model, payload.Alias)))
                 throw new ProviderFailure(422, "The available deployments do not support this operation, context, or request features.");
@@ -363,16 +423,18 @@ internal sealed partial class PeerNetwork
         catch (OperationCanceledException) when (routeTimeout.IsCancellationRequested && !cancellation.IsCancellationRequested)
         {
             item.Reason = "The request expired while waiting for inference.";
+            if (routingLog is not null) routingLog.End = "The original request deadline expired before another attempt could start.";
             throw new ProviderFailure(504, item.Reason);
         }
         catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
         {
             item.Reason = context.RequestAborted.IsCancellationRequested ? "The client disconnected." : "Inference authority or host service ended.";
+            if (routingLog is not null) routingLog.End = item.Reason;
             throw;
         }
         finally
         {
-            RecordRoute(log, item, payload);
+            RecordRoute(log, item, payload, routingLog);
             lock (routing)
             {
                 ingress.Remove(item.Id);
@@ -392,9 +454,15 @@ internal sealed partial class PeerNetwork
         }
     }
 
+    private static void CancelResponseWait(CancellationTokenSource deadline)
+    {
+        try { _ = deadline.CancelAsync(); }
+        catch (ObjectDisposedException) { }
+    }
+
     private PlacementChoice? Choose(PlacementChoice[] choices, HashSet<(Guid, string)> tried,
         Dictionary<Guid, (Uri[] Origins, string Epoch)> unreachable, RouteAffinity? hint, Guid? suggested, IngressRequest request,
-        Guid attempt, TimeSpan remaining, out bool warm)
+        Guid attempt, TimeSpan remaining, RoutingLog? routingLog, out bool warm)
     {
         warm = false;
         var now = clock.GetUtcNow();
@@ -402,16 +470,25 @@ internal sealed partial class PeerNetwork
         var here = Snapshot.Self?.Id ?? Guid.Empty;
         lock (routing)
         {
+            if (routingLog is not null)
+                foreach (var item in choices)
+                {
+                    var reason = tried.Contains((item.Node, item.Deployment)) ? "This deployment already had an attempt for this request."
+                        : unreachable.ContainsKey(item.Node) || !ReachableForRouting(item.Node) ? "The host was not reachable." : null;
+                    if (reason is not null)
+                        routingLog.Add("Skipped", reason, item.Node, RouteNodeName(item.Node), item.Deployment);
+                }
             var available = choices.Where(item => ReachableForRouting(item.Node) && !unreachable.ContainsKey(item.Node) &&
                 !tried.Contains((item.Node, item.Deployment))).Select(item =>
             {
                 var use = hostUse.GetValueOrDefault((item.Node, item.Deployment));
-                var inFlight = hostUse.Where(entry => entry.Key.Item1 == item.Node).Sum(entry => entry.Value.Active);
+                var inFlight = use?.Active ?? 0;
                 var concurrent = Math.Max(item.Busy ? 1 : 0, inFlight - item.Slots + 1);
                 var wait = concurrent * Math.Max(1, use?.RuntimeMs ?? 1000);
                 if (use?.AvoidUntil > now)
                     wait += (use.AvoidUntil - now).TotalMilliseconds;
-                return (Placement: item, Wait: wait, NodeBusy: item.NodeBusy || inFlight > 0,
+                return (Placement: item, Wait: wait, NodeBusy: item.NodeBusy ||
+                    hostUse.Any(entry => entry.Key.Item1 == item.Node && entry.Value.Active > 0),
                     Cost: wait + (item.Loaded ? 0 : 1000) + (item.PromptMilliseconds ?? 0));
             }).OrderBy(item => item.Placement.ContextTooSmall).ThenBy(item => item.Placement.Displaces || item.Wait > 0)
                 .ThenBy(item => item.Placement.Displaces).ThenBy(item => item.Wait > 0)
@@ -424,6 +501,18 @@ internal sealed partial class PeerNetwork
                 .ThenByDescending(item => item.Placement.Deployment == selected).ThenByDescending(item => item.Placement.Node == here)
                 .ThenBy(item => HashCode.Combine(here, item.Placement.Node))
                 .ThenBy(item => item.Placement.Deployment, StringComparer.Ordinal).ToArray();
+            if (routingLog is not null)
+                for (var index = 0; index < available.Length; index++)
+                {
+                    var item = available[index];
+                    var placement = item.Placement;
+                    var recentFailure = hostUse.GetValueOrDefault((placement.Node, placement.Deployment))?.AvoidUntil > now;
+                    var speed = placement.GenerationTokensPerSecond is { } rate
+                        ? FormattableString.Invariant($", {rate:F1} tok/s") : "";
+                    var reason = FormattableString.Invariant(
+                        $"Rank {index + 1}: {(placement.Exact ? "native name" : "alias")}, {(placement.Loaded ? "loaded" : "cold")}, {placement.Slots} slot(s), wait {item.Wait:F0} ms, score {item.Cost:F0}, {(item.NodeBusy ? "host active" : "host idle")}, {(placement.Displaces ? "swap" : "no swap")}, {(placement.ContextTooSmall ? "context too small" : placement.VerifiedFit ? "estimated fit" : "fit unverified")}{speed}{(recentFailure ? ", recent failure" : "")}.");
+                    routingLog.Add("Ranked", reason, placement.Node, RouteNodeName(placement.Node), placement.Deployment);
+                }
             if (available.Length == 0)
                 return null;
             var best = available[0];
@@ -440,6 +529,9 @@ internal sealed partial class PeerNetwork
                 ComparableRoute(recommended.Placement, best.Placement) && recommended.Wait < best.Wait)
                 best = recommended;
             var choice = best.Placement;
+            routingLog?.Add("Selected", warm ? "Preferred the still-loaded worker from this conversation."
+                : best.Placement != available[0].Placement ? "Preferred the serving node's recommendation because it had a shorter wait."
+                : "Chose the highest-ranked viable placement.", choice.Node, RouteNodeName(choice.Node), choice.Deployment);
             if (hostUse.Count >= 4096)
                 foreach (var old in hostUse.Where(entry => entry.Value.Active == 0).OrderBy(entry => entry.Value.LastUsed).Take(256).ToArray())
                     hostUse.Remove(old.Key);
@@ -457,16 +549,20 @@ internal sealed partial class PeerNetwork
         candidate.ContextTooSmall == best.ContextTooSmall && candidate.Displaces == best.Displaces &&
         (candidate.VerifiedFit || !best.VerifiedFit);
 
+    private string? RouteNodeName(Guid node) =>
+        Snapshot.Nodes.GetValueOrDefault(node)?.Name ?? (node == (Snapshot.Self?.Id ?? Guid.Empty) ? "This computer" : null);
+
     private async Task<PlacementChoice[]> ObserveRouteChoicesAsync(InferenceShape shape, Guid? key,
-        CancellationToken cancellation)
+        CancellationToken cancellation, RoutingLog? routingLog = null)
     {
         cancellation.ThrowIfCancellationRequested();
-        var choices = Candidates(shape);
+        if (routingLog is not null) routingLog.Round++;
+        var choices = Candidates(shape, routingLog);
         var recovery = ProbeOfflineRoutesAsync(shape, choices.Length == 0 ? cancellation : stopping.Token);
         if (choices.Length == 0)
         {
             await recovery;
-            choices = Candidates(shape);
+            choices = Candidates(shape, routingLog);
         }
         if (choices.Select(choice => choice.Node).Distinct().Take(2).Count() < 2)
             return choices;
@@ -484,12 +580,29 @@ internal sealed partial class PeerNetwork
             return (choice.Node, choice.Deployment, State: await ProbeRemotePlacementAsync(current, choice, shape, key, cancellation));
         }));
         var live = states.ToDictionary(state => (state.Node, state.Deployment), state => state.State);
+        if (routingLog is not null)
+            foreach (var (node, deployment, state) in states)
+                LogPlacementProbe(routingLog, node, deployment, state);
         return choices.Where(choice => ReachableForRouting(choice.Node) &&
                 (!live.TryGetValue((choice.Node, choice.Deployment), out var state) || state?.Eligible == true))
             .Select(choice => live.GetValueOrDefault((choice.Node, choice.Deployment)) is { Eligible: true } state
             ? choice with { Busy = state.Busy ?? choice.Busy, Displaces = state.Displaces ?? choice.Displaces,
                 NodeBusy = state.NodeBusy ?? choice.NodeBusy, ContextTooSmall = state.ContextTooSmall ?? choice.ContextTooSmall,
                 Loaded = state.Loaded ?? choice.Loaded, Epoch = state.Loaded.HasValue ? state.PlacementEpoch : choice.Epoch } : choice).ToArray();
+    }
+
+    private void LogPlacementProbe(RoutingLog log, Guid node, string deployment, PlacementCheckReply? state)
+    {
+        var reason = state switch
+        {
+            null => "The placement probe did not receive a response.",
+            { Eligible: false } => state.Reason ?? "The peer rejected this placement without a reason.",
+            { Busy: true } => state.Reason ?? "The peer reported conflicting work or an occupied provider slot.",
+            { Displaces: true } => state.Reason ?? "The peer reported that a model swap is required.",
+            { ContextTooSmall: true } => "The peer reported insufficient context for the requested output.",
+            _ => "The peer confirmed the placement can accept the request."
+        };
+        log.Add("Placement probe", reason, node, RouteNodeName(node), deployment);
     }
 
     private async Task<PlacementCheckReply?> ProbeRemotePlacementAsync(PeerSnapshot current, PlacementChoice choice, InferenceShape shape,
@@ -626,11 +739,12 @@ internal sealed partial class PeerNetwork
             DiscoveryInputs: model.Instance is null ? model.Model.DiscoveryInputs : null);
     }
 
-    private PlacementChoice[] Candidates(InferenceShape shape)
+    private PlacementChoice[] Candidates(InferenceShape shape, RoutingLog? routingLog = null)
     {
         var catalog = Inventory().ToArray();
-        var matches = catalog.Where(item => MatchesRouteName(item.Model, shape.Alias) &&
-            item.Model.Operations.Contains(shape.Operation)).ToArray();
+        var matches = catalog.Where(item => MatchesRouteName(item.Model, shape.Alias));
+        if (routingLog is not null)
+            LogExcludedCatalogs(routingLog, shape.Alias);
         // Reachability cannot change the requested embedding space.
         var canonical = shape.Operation == InferenceOperation.Embeddings
             ? Inventory(includeUnavailable: true).Where(item => MatchesRouteName(item.Model, shape.Alias) &&
@@ -639,25 +753,60 @@ internal sealed partial class PeerNetwork
                 .ThenBy(item => item.Node).ThenBy(item => item.Model.Id, StringComparer.Ordinal).FirstOrDefault().Model
             : null;
         var busyNodes = catalog.Where(item => item.Model.Busy).Select(item => item.Node).ToHashSet();
-        return matches.Where(item => ReachableForRouting(item.Node) && item.Model.LocallyAvailable == true &&
-                shape.Fits(!item.Model.Loaded && item.Model.DiscoveryInputs is { } discovery
-                    ? item.Model.Inputs.Concat(discovery).ToArray() : item.Model.Inputs,
-                    item.Model.ClientTools, item.Model.StructuredOutput) &&
-                (canonical is null || item.Model.EmbeddingDimensions == canonical.EmbeddingDimensions &&
-                    item.Model.EmbeddingSpace == canonical.EmbeddingSpace))
-            .Select(item =>
+        var choices = new List<PlacementChoice>();
+        foreach (var item in matches)
+        {
+            var model = item.Model;
+            var refusal = !ReachableForRouting(item.Node) ? "The host was not reachable."
+                : !model.Operations.Contains(shape.Operation) ? "The deployment does not support this inference operation."
+                : model.LocallyAvailable != true ? model.Readiness?.Reason ?? "The peer did not advertise available serving capacity."
+                : canonical is not null && (model.EmbeddingDimensions != canonical.EmbeddingDimensions || model.EmbeddingSpace != canonical.EmbeddingSpace)
+                    ? "The deployment does not provide the requested embedding space."
+                : shape.FitRejection(!model.Loaded && model.DiscoveryInputs is { } discovery
+                    ? model.Inputs.Concat(discovery).ToArray() : model.Inputs, model.ClientTools, model.StructuredOutput);
+            if (refusal is not null)
             {
-                var timing = item.Model.Workloads?.FirstOrDefault(work => work.Limit.Operation == shape.Operation);
-                var contextBound = (long?)item.Model.Context ?? (!item.Model.Loaded && timing is { Qualified: true } ? timing.Limit.Units : (long?)null);
-                var busy = item.Model.Busy || item.Model.Readiness?.State == "busy";
-                var residentBusy = busy && !item.Model.Loaded && item.Model.Endpoint is { } endpoint &&
-                    catalog.Any(other => other.Node == item.Node && other.Model.Endpoint == endpoint && other.Model.Loaded);
-                return new PlacementChoice(item.Node, item.Model.Id, item.Model.PlacementEpoch, item.Model.Loaded,
-                    shape.Items == 1 ? timing?.Slots ?? 1 : 1, timing?.PromptMilliseconds, timing?.GenerationTokensPerSecond,
-                    item.ServingEpoch, shape.FitsEstimatedContext(contextBound, item.Model.MediaTokensPerItem), contextBound,
-                    busy, residentBusy, busyNodes.Contains(item.Node),
-                    shape.OutputExceedsContext(item.Model.ContextSource, item.Model.Context), HasProviderIdentifier(item.Model, shape.Alias));
-            }).ToArray();
+                routingLog?.Add("Catalog exclusion", refusal, item.Node, RouteNodeName(item.Node), model.Id);
+                continue;
+            }
+            var timing = model.Workloads?.FirstOrDefault(work => work.Limit.Operation == shape.Operation);
+            var contextBound = (long?)model.Context ?? (!model.Loaded && timing is { Qualified: true } ? timing.Limit.Units : (long?)null);
+            var busy = model.Busy || model.Readiness?.State == "busy";
+            var residentBusy = busy && !model.Loaded && model.Endpoint is { } endpoint &&
+                catalog.Any(other => other.Node == item.Node && other.Model.Endpoint == endpoint && other.Model.Loaded);
+            choices.Add(new(item.Node, model.Id, model.PlacementEpoch, model.Loaded,
+                shape.Items == 1 ? timing?.Slots ?? 1 : 1, timing?.PromptMilliseconds, timing?.GenerationTokensPerSecond,
+                item.ServingEpoch, shape.FitsEstimatedContext(contextBound, model.MediaTokensPerItem), contextBound,
+                busy, residentBusy, busyNodes.Contains(item.Node),
+                shape.OutputExceedsContext(model.ContextSource, model.Context), HasProviderIdentifier(model, shape.Alias)));
+        }
+        return choices.ToArray();
+    }
+
+    private void LogExcludedCatalogs(RoutingLog log, string alias)
+    {
+        var current = Snapshot;
+        var here = current.Self?.Id ?? Guid.Empty;
+        if (serving.Draining)
+            log.Add("Catalog exclusion", "This node is draining for maintenance.", here, RouteNodeName(here));
+        if (!Ready || current.Self is null)
+        {
+            log.Add("Catalog exclusion", "Peer routing is unavailable while the ingress is unenrolled or reconciling.");
+            return;
+        }
+        foreach (var catalog in current.Records.Catalogs.Where(catalog => catalog.Node != here))
+        {
+            var reason = Incompatible(catalog.Node) ? "The peer uses an incompatible Mango protocol window."
+                : current.Nodes.GetValueOrDefault(catalog.Node) is null or { Removed: true } ? "The peer does not have active network enrollment."
+                : catalog.Role != LocalRole.Contributor ? "The peer is not contributing."
+                : catalog.SchedulingEpoch is null ? "The peer did not advertise a serving process."
+                : catalog.ResourceState is not (null or ContributionState.Contributor) ? catalog.ContributionReason ?? "The peer paused contribution."
+                : null;
+            foreach (var deployment in catalog.Models.Where(model => MatchesRouteName(model, alias)))
+                if (reason is not null || !current.Records.Models.Any(model => !model.Removed && model.Owner == catalog.Node && model.Deployment == deployment.Id))
+                    log.Add("Catalog exclusion", reason ?? "This deployment is missing from the shared serving catalog.",
+                        catalog.Node, RouteNodeName(catalog.Node), deployment.Id);
+        }
     }
 
     private Guid? Suggest(InferenceShape shape)

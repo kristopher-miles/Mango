@@ -2,7 +2,9 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
 using System.Text.Json;
+using Mango.Host;
 using Mango.Providers;
+using Mango.Resources;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -15,6 +17,8 @@ internal static class BasaltSwapChecks
     {
         string Arg(string name) => args[Array.IndexOf(args, name) + 1];
         var config = Arg("--config");
+        if (File.Exists(config + ".fail-start")) return;
+        var authorization = "Bearer " + await File.ReadAllTextAsync(Arg("--api-key-file"));
         using var json = JsonDocument.Parse(await File.ReadAllTextAsync(config));
         var alias = json.RootElement.GetProperty("models")[0].GetProperty("alias").GetString()!;
         var builder = WebApplication.CreateSlimBuilder();
@@ -23,6 +27,8 @@ internal static class BasaltSwapChecks
         await using var app = builder.Build();
         app.MapGet("/health", () => new { service = "basalt", model = alias, loaded = true, max_context = 8192 });
         app.MapGet("/status", () => new { busy = false, queued = 0 });
+        app.MapPost("/v1/chat/completions", (HttpContext context) => context.Request.Headers.Authorization == authorization
+            ? Results.Json(new { id = "basalt-port-fallback" }) : Results.Unauthorized());
         app.MapPost("/v1/unload", async (HttpContext context) =>
         {
             await File.AppendAllTextAsync(config + ".unload-calls", "called\n");
@@ -40,7 +46,13 @@ internal static class BasaltSwapChecks
         var directory = Directory.CreateDirectory(Path.Combine(root, "basalt-swap")).FullName;
         var executable = Path.Combine(AppContext.BaseDirectory, "basalt.exe");
         File.Copy(Path.Combine(AppContext.BaseDirectory, "Mango.Tests.exe"), executable, true);
-        await using var catalog = new ProviderCatalog(directory);
+        var settings = new SnapshotFile<LocalSettings>(Path.Combine(directory, "local-settings.json"), LocalSettings.Validate);
+        await settings.LoadAsync(new LocalSettings { Role = LocalRole.Contributor, BenchmarkPolicy = BenchmarkPolicy.Never });
+        const long ram = 64L * 1024 * 1024 * 1024;
+        using var resources = new ResourceProtection(directory, settings,
+            (_, at) => new(at, ram, ram, 0, 0, [], "Swap fixture", [], true, null));
+        await resources.InitializeAsync();
+        await using var catalog = new ProviderCatalog(directory, resources);
         await catalog.InitializeAsync();
         var configs = new List<string>();
         foreach (var alias in new[] { "swap-a", "swap-b" })
@@ -63,7 +75,38 @@ internal static class BasaltSwapChecks
         }
         var first = catalog.View.Models.Single(m => m.Model.NativeId == "swap-a");
         var second = catalog.View.Models.Single(m => m.Model.NativeId == "swap-b");
+        var failStart = configs[0] + ".fail-start";
+        await File.WriteAllTextAsync(failStart, "", ct);
+        try
+        {
+            await catalog.ManageAsync(first.Id, true, ct);
+            throw new Exception("Expected the fixture to exit before serving");
+        }
+        catch (ProviderFailure error) when (error.Message == "Basalt exited before the configured model was ready.") { }
+        File.Delete(failStart);
+        var firstEndpoint = catalog.View.Endpoints.Single(e => e.Id == first.EndpointId);
+        Check(firstEndpoint.OwnedProcessId is null && !catalog.HasUnsettled(first.Id),
+            "confirmed Basalt startup exit leaves the deployment eligible to retry");
+
+        // Keep another listener on the preferred port through startup and the first model swap.
+        using var occupied = new TcpListener(IPAddress.Loopback, new Uri(firstEndpoint.Address).Port)
+            { ExclusiveAddressUse = true };
+        occupied.Start();
         await catalog.ManageAsync(first.Id, true, ct);
+        Check(catalog.View.Models.Single(m => m.Id == first.Id).Instance is { Busy: false },
+            "Basalt becomes ready on another loopback port while the preferred port is occupied");
+        var chat = new DefaultHttpContext();
+        chat.Request.ContentType = "application/json";
+        chat.Request.Body = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("""
+            {"model":"swap-a","messages":[{"role":"user","content":"test the fallback port"}],"max_tokens":1}
+            """));
+        chat.Response.Body = new MemoryStream();
+        using var firstRequest = await catalog.ReadInferenceAsync(InferenceOperation.Chat, chat, ct);
+        var initial = catalog.TryStart(firstRequest, first.Id);
+        var served = await (initial.Execute ?? throw new InvalidOperationException("No Basalt execution slot"))(chat, ct);
+        Check(served is { Settled: true, Failure: null } &&
+            System.Text.Encoding.UTF8.GetString(((MemoryStream)chat.Response.Body).ToArray()).Contains("basalt-port-fallback", StringComparison.Ordinal),
+            "inference uses the fallback port with the correct per-run credential");
         var oldPid = catalog.View.Endpoints.Single(e => e.Id == first.EndpointId).OwnedProcessId;
         using var oldOwner = Process.GetProcessById(oldPid ?? throw new Exception("Missing job owner"));
         using var oldServer = Process.GetProcessById(int.Parse(await File.ReadAllTextAsync(configs[0] + ".started", ct)));
@@ -99,13 +142,6 @@ internal static class BasaltSwapChecks
             catalog.View.Models.Single(m => m.Id == second.Id).Instance is null,
             $"manual unload promptly releases the owned job ({watch.Elapsed.TotalMilliseconds:F0} ms)");
         CheckNoUnloadCalls();
-        // A killed HTTP connection can leave the fixture port in Windows TIME_WAIT.
-        using var freshPort = new TcpListener(IPAddress.Loopback, 0);
-        freshPort.Start();
-        var portAfterUnload = ((IPEndPoint)freshPort.LocalEndpoint).Port;
-        freshPort.Stop();
-        await catalog.ConfigureAsync(new(second.EndpointId, ProviderProfile.Basalt, ProviderMode.Managed,
-            $"http://127.0.0.1:{portAfterUnload}", null, false, executable, configs[1]), ct);
         await catalog.ManageAsync(second.Id, true, ct);
         var release = await catalog.ReleaseManagedAsync(ct, includeYolo: true);
         Check(release.Error is null && catalog.View.Endpoints.Single(e => e.Id == second.EndpointId).OwnedProcessId is null,

@@ -32,8 +32,14 @@ internal sealed record InferenceShape(string Alias, InferenceOperation Operation
         Operation is InferenceOperation.Chat or InferenceOperation.Embeddings or InferenceOperation.SystemOne
             ? context ?? ProviderLimits.MaxContext : WorkUnits, Items, MediaItems);
 
-    public bool Fits(string[] inputs, bool tools, bool structured) =>
-        Inputs.All(inputs.Contains) && (!Tools || tools) && (!Structured || structured);
+    public bool Fits(string[] inputs, bool tools, bool structured) => FitRejection(inputs, tools, structured) is null;
+
+    public string? FitRejection(string[] inputs, bool tools, bool structured)
+    {
+        if (!Inputs.All(inputs.Contains)) return "The deployment does not support the requested input modalities.";
+        if (Tools && !tools) return "The deployment does not support tool calls.";
+        return Structured && !structured ? "The deployment does not support structured responses." : null;
+    }
 
     public bool FitsEstimatedContext(long? context, int? mediaTokens)
     {

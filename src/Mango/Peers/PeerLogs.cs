@@ -53,7 +53,7 @@ internal sealed partial class PeerNetwork
         finally { capture.Finish(fallback); }
     }
 
-    private void RecordRoute(LogCapture? capture, IngressRequest request, InferenceRequest payload)
+    private void RecordRoute(LogCapture? capture, IngressRequest request, InferenceRequest payload, RoutingLog? routingLog)
     {
         if (capture?.Entry is not { } entry)
             return;
@@ -66,6 +66,7 @@ internal sealed partial class PeerNetwork
             FirstTokenMilliseconds = payload.Usage.FirstTokenMilliseconds, TokensPerSecond = payload.Usage.TokensPerSecond,
             Outcome = last?.State.ToString().ToLowerInvariant(),
             Reason = request.Reason ?? last?.Reason,
+            Routing = routingLog?.Finish(payload.Shape, request.Reason ?? last?.Reason),
             Routes = request.Attempts.Select(attempt => new LogRoute(attempt.Attempt, attempt.Node,
                 current.Nodes.GetValueOrDefault(attempt.Node)?.Name, attempt.Deployment, attempt.State.ToString().ToLowerInvariant(),
                 attempt.Status, attempt.Reason, attempt.QueueMilliseconds, attempt.LoadMilliseconds)).ToArray(),

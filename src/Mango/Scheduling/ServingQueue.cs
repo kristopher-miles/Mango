@@ -292,13 +292,11 @@ internal sealed class ServingQueue : IAsyncDisposable
             while (!stop.IsCancellationRequested)
             {
                 DateTimeOffset? deadline = await ScheduleAsync();
-                using var wait = CancellationTokenSource.CreateLinkedTokenSource(stop.Token);
-                if (deadline is { } until)
-                {
-                    var remaining = until - clock.GetUtcNow();
-                    wait.CancelAfter(remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero);
-                }
-                try { await wake.Reader.ReadAsync(wait.Token); }
+                var remaining = deadline - clock.GetUtcNow();
+                using var expiry = remaining is { } delay
+                    ? new CancellationTokenSource(delay > TimeSpan.Zero ? delay : TimeSpan.Zero, clock) : null;
+                using var wait = expiry is null ? null : CancellationTokenSource.CreateLinkedTokenSource(stop.Token, expiry.Token);
+                try { await wake.Reader.ReadAsync(wait?.Token ?? stop.Token); }
                 catch (OperationCanceledException) when (!stop.IsCancellationRequested) { }
             }
         }
@@ -544,31 +542,31 @@ internal sealed class ServingQueue : IAsyncDisposable
     {
         try
         {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             var remaining = work.Ticket.QueueUntil - clock.GetUtcNow();
             if (remaining <= TimeSpan.Zero)
                 return null;
-            timeout.CancelAfter(remaining);
+            using var expiry = new CancellationTokenSource(remaining, clock);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation, expiry.Token);
             await providers.PreparePlacementAsync(placement, id => work.Displaced(id, timeout.Token), timeout.Token);
         }
-        catch (OperationCanceledException) { }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested || clock.GetUtcNow() >= work.Ticket.QueueUntil) { }
+        catch (OperationCanceledException)
+        {
+            return new(AttemptState.Rejected, 504, "The provider stopped preparing the deployment before it was ready.", LoadFailed: true);
+        }
         catch (ProviderFailure error) when (error.CapacityWait && work.Ticket.TryOtherHost)
         {
             return Rejected(error.Message) with { Deferred = true };
         }
-        catch (ProviderFailure error) when (error.Code == "load_rejected")
-        {
-            return new(AttemptState.Rejected, error.Status, error.Message);
-        }
-        catch (ProviderFailure error) when (error.Status == 409 || error.CapacityWait) { return null; }
+        catch (ProviderFailure error) when (error.CapacityWait) { return null; }
         catch (ProviderFailure error)
         {
-            return new(AttemptState.Rejected, error.Status, error.Message);
+            return new(AttemptState.Rejected, error.Status, error.Message, LoadFailed: true);
         }
         catch (Exception error) when (error is IOException or HttpRequestException or UnauthorizedAccessException
             or System.ComponentModel.Win32Exception)
         {
-            return Rejected("Mango could not prepare the local deployment.");
+            return Rejected("Mango could not prepare the local deployment.") with { LoadFailed = true };
         }
         return null;
     }

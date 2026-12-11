@@ -509,7 +509,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                 cancellation = stop.Token;
             }
             if (load && (benchmark.HasValue ? HasUnsettledWork(endpoint) : !uncertainModels.IsEmpty))
-                throw new ProviderFailure(409, "Mango has not confirmed that the prior request stopped.");
+                throw new ProviderFailure(409, "Mango has not confirmed that the prior request stopped.", capacityWait: true);
             if (load)
             {
                 if (adapter is LlamaAdapter llama)
@@ -520,7 +520,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
             else if (!switching)
                 CheckStartupWork(model, View, load: false);
             if (!load && (model.Busy || model.Model.Instances.Any(instance => instance.Busy)) || load && HasUnsettledWork(endpoint))
-                throw new ProviderFailure(409, "Work on this provider must settle before changing model state.");
+                throw new ProviderFailure(409, "Work on this provider must settle before changing model state.", capacityWait: true);
             if (load && resources is not null)
             {
                 reservation = resources.TryAdmit(model, endpoint, new(operationKind, 1), ResourceWork.Load,
@@ -632,7 +632,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                     reservation.Complete();
                 else if (reservation.Running && target is not null)
                 {
-                    if (adapters[target.EndpointId] is StrataAdapter { Reserved: false })
+                    if (adapters[target.EndpointId] is StrataAdapter { Reserved: false } or BasaltAdapter { OwnedProcessId: null })
                         reservation.Complete();
                     else
                     {
@@ -880,21 +880,36 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         View.Models.FirstOrDefault(model => model.Id == id) is { Online: true, Instance: not null } model &&
         shape.Inputs.Any(input => !model.Model.Inputs.Contains(input));
 
-    public ServingPlacement? Placement(InferenceShape shape, string id)
+    public ServingPlacement? Placement(InferenceShape shape, string id) => Placement(shape, id, out _);
+
+    internal ServingPlacement? Placement(InferenceShape shape, string id, out string? refusal)
     {
         var snapshot = View;
         var model = snapshot.Models.FirstOrDefault(item => item.Id == id);
-        if (model is null) return null;
-        if (model.ServingDisabled || !model.AcceptsIdentifier(shape.Alias) || !model.Model.Installed || !model.Model.Operations.Contains(shape.Operation) ||
-            !shape.Fits(model.Instance is null && model.Model.DiscoveryInputs is { } discovery
+        refusal = model switch
+        {
+            null => "The deployment is missing from the provider inventory.",
+            { ServingDisabled: true } => "Serving is disabled for this deployment.",
+            _ when !model.AcceptsIdentifier(shape.Alias) => "The deployment no longer serves this name.",
+            _ when !model.Model.Installed => "The provider has not confirmed the model is installed.",
+            _ when !model.Model.Operations.Contains(shape.Operation) => "The deployment does not support this inference operation.",
+            _ => shape.FitRejection(model.Instance is null && model.Model.DiscoveryInputs is { } discovery
                 ? model.Model.Inputs.Concat(discovery).ToArray() : model.Model.Inputs,
-                model.Model.ClientTools, model.Model.StructuredOutput))
+                model.Model.ClientTools, model.Model.StructuredOutput)
+        };
+        if (model is null || refusal is not null)
             return null;
         var endpoint = snapshot.Endpoints.First(item => item.Id == model.EndpointId);
         if (!model.Eligible && !(endpoint.Mode == ProviderMode.Managed && endpoint.CanLoad && model.Model.SupportsLoad))
+        {
+            refusal = "The deployment is not loaded or authorized to load.";
             return null;
+        }
         if (resources is not null && !resources.IsAvailable(model, endpoint, shape.Operation))
+        {
+            refusal = resources.Readiness(model, endpoint, shape.Operation).Reason;
             return null;
+        }
         return new(model, endpoint, null, shape.Demand(model.Context));
     }
 
@@ -934,7 +949,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         if (resources?.ForcedBenchmarkHoldsServing == true)
             throw new ProviderFailure(503, ResourceProtection.ForcedBenchmarkWait, capacityWait: true);
         if (!await operation.WaitAsync(0, cancellation))
-            throw new ProviderFailure(409, "A provider operation is in progress.");
+            throw new ProviderFailure(409, "A provider operation is in progress.", capacityWait: true);
         var target = View.Models.FirstOrDefault(item => item.Id == placement.Model.Id);
         if (target is not null && target.Instance is null)
         {

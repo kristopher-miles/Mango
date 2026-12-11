@@ -10,7 +10,7 @@ namespace Mango.Peers;
 
 internal sealed record PlacementCheck(Guid? Key, string Deployment, InferenceShape Shape, bool Routing = false);
 internal sealed record PlacementCheckReply(bool Eligible, bool? Busy = null, bool? Displaces = null, bool? NodeBusy = null,
-    bool? ContextTooSmall = null, bool? Loaded = null, string? PlacementEpoch = null);
+    bool? ContextTooSmall = null, bool? Loaded = null, string? PlacementEpoch = null, string? Reason = null);
 internal sealed record AttemptControl(Guid Attempt, int? FenceMilliseconds, string ServingEpoch);
 internal sealed record RouteAdvice(Guid Request, Guid Suggested);
 
@@ -100,29 +100,44 @@ internal sealed partial class PeerNetwork
 
     private async Task<PlacementCheckReply> CheckPlacementAsync(PlacementCheck check, CancellationToken cancellation)
     {
-        if (!Ready || check.Shape is not { Valid: true } || check.Key == Guid.Empty || check.Deployment is not { Length: > 0 and <= 128 })
-            return new(false);
+        if (!Ready)
+            return new(false, Reason: "The serving node is reconciling network authority.");
+        if (check.Shape is not { Valid: true } || check.Key == Guid.Empty || check.Deployment is not { Length: > 0 and <= 128 })
+            return new(false, Reason: "The placement probe did not contain a valid deployment and request shape.");
         using var lease = AcquireLease(check.Key ?? Guid.Empty, null, check.Shape.Operation, out _, forwarded: true);
-        return lease is null || !AllowsMedia(lease.Access, check.Shape) ? new(false) :
+        return lease is null || !AllowsMedia(lease.Access, check.Shape)
+            ? new(false, Reason: "The serving node did not authorize this request's inference operation or media.") :
             await LocalPlacementStateAsync(check.Shape, check.Deployment, cancellation);
     }
 
     private async Task<PlacementCheckReply> LocalPlacementStateAsync(InferenceShape shape, string deployment, CancellationToken cancellation)
     {
-        if (serving.Draining || providers.Placement(shape, deployment) is not { } placement)
-            return new(false);
+        if (serving.Draining)
+            return new(false, Reason: "The serving node is draining for maintenance.");
+        if (providers.Placement(shape, deployment, out var refusal) is not { } placement)
+            return new(false, Reason: refusal);
         if (placement.Model is { Busy: false, Instance.Busy: true } && providers.Resources?.BenchmarkOccupiesSlot != true &&
             !serving.HasConflictingWork(placement))
         {
             await providers.RefreshRoutingOccupancyAsync(placement.Model, cancellation);
-            if (serving.Draining || providers.Placement(shape, deployment) is not { } updated)
-                return new(false);
+            if (serving.Draining)
+                return new(false, Reason: "The serving node is draining for maintenance.");
+            if (providers.Placement(shape, deployment, out refusal) is not { } updated)
+                return new(false, Reason: refusal);
             placement = updated;
         }
-        return new(true, providers.Resources?.BenchmarkOccupiesSlot == true || placement.Model.Busy || placement.Model.Instance?.Busy == true || serving.HasConflictingWork(placement),
-            providers.WouldDisplace(placement), serving.Counts.Running > 0 || providers.View.Models.Any(model => model.Busy || model.Instance?.Busy == true),
+        var benchmark = providers.Resources?.BenchmarkOccupiesSlot == true;
+        var conflict = serving.HasConflictingWork(placement);
+        var busy = benchmark || conflict || placement.Model.Busy || placement.Model.Instance?.Busy == true;
+        var displaces = providers.WouldDisplace(placement);
+        var reason = benchmark ? "A local benchmark occupies serving capacity."
+            : conflict ? "An admitted request reserves conflicting provider resources."
+            : placement.Model.Busy ? "This deployment has ongoing or unsettled work."
+            : placement.Model.Instance?.Busy == true ? "The provider reported the target instance busy."
+            : displaces ? "The load requires releasing a resident deployment." : null;
+        return new(true, busy, displaces, serving.Counts.Running > 0 || providers.View.Models.Any(model => model.Busy || model.Instance?.Busy == true),
             shape.OutputExceedsContext(placement.Model.ContextSource, placement.Model.Context), placement.Model.Instance is not null,
-            placement.Model.PlacementEpoch);
+            placement.Model.PlacementEpoch, reason);
     }
 
     private static bool AllowsMedia(InferenceAccess access, InferenceShape shape) =>

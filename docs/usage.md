@@ -101,7 +101,7 @@ A managed Strata runtime can occupy an exclusive provider slot, so another reque
 
 ### Serve a prepared Basalt model
 
-On Windows, choose **Basalt** in **Serving → Add provider**. Enter the full path to `basalt.exe` and a Basalt JSON configuration with one model and an explicit `alias`. The program directory must be able to find Basalt's CUDA and optional media dependencies. Mango starts its own loopback process with a private per-run credential. Close standalone Basalt instances on the same port before connecting.
+On Windows, choose **Basalt** in **Serving → Add provider**. Enter the full path to `basalt.exe` and a Basalt JSON configuration with one model and an explicit `alias`. The program directory must be able to find Basalt's CUDA and optional media dependencies. Mango starts its own loopback process with a private per-run credential. If the configured port is unavailable, Mango uses another private loopback port for that run. The provider registration and model IDs stay the same.
 
 For a request that changes between Basalt and Strata, Mango releases the idle engine before loading the requested engine. If activity protection withdraws serving, Mango terminates either owned runtime immediately and then verifies that it exited. Image chat sends the image parts to the serving model for decoding and context accounting.
 
@@ -178,6 +178,8 @@ Open **Logs and retention** to view the available history for a day, filter by k
 Open **System → Logging policy** and unlock network administration to edit the shared policy. Preferences update automatically. Sparse is the default and keeps metadata. Off stops recording new inference requests. Verbose also retains validated request bodies, and Everything also retains delivered response bodies. The chosen mode applies when the request starts. The independent **Retain operational events** setting covers events such as resource withdrawal and provider lifecycle failures. The default limits are seven days of raw records, thirty days of aggregate metadata, and 1 GiB of log storage per node. The oldest eligible files are evicted first when the cap shortens retention.
 
 New networks use the first host's IANA timezone. Existing networks with no saved logging policy use UTC until a network administrator sets the timezone.
+
+Expand a request in **Requests** to see which deployments Mango considered, why it skipped them, and how the request finished or moved. Sparse logs include this routing history without storing prompt or response content. The history is also available in the CLI and log export.
 
 **Download day** exports a ZIP with `records.ndjson`, retained body files, and a coverage manifest. Check the manifest for unavailable peers, expired or incomplete bodies, and storage limits. Transport credentials and known credential-bearing fields are excluded. Model content can still contain private information. Coverage can improve on a later collection when peers return. If a collector is lost, its aggregate may be recoverable from original records still within retention.
 

@@ -2,7 +2,9 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Reflection;
 using System.Text;
+using System.Text.Json;
 using Mango.Host;
+using Mango.Logging;
 using Mango.Peers;
 using Mango.Providers;
 using Mango.Scheduling;
@@ -50,10 +52,16 @@ internal static class OfflineRouteChecks
         var busy = false;
         var dropsBeforeBody = false;
         var uncertain = false;
+        var failedLoad = false;
+        var stalled = false;
+        var confirmStop = false;
+        var stopChecks = 0;
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var forwarded = new List<(Guid Request, int Age, int Remaining)>();
         var exactProbes = 0;
         var executions = new List<Guid>();
         var offers = new List<UpdateOffer>();
-        handler.Respond = async request =>
+        handler.Respond = async (request, cancellation) =>
         {
             var node = request.RequestUri!.Host == "100.64.0.2" ? exact : alias;
             if (node == exact) exactProbes++;
@@ -72,28 +80,56 @@ internal static class OfflineRouteChecks
                     options: PeerNetwork.Json);
             }
             else if (path.EndsWith("/eligible"))
-                response.Content = JsonContent.Create(new PlacementCheckReply(node != exact || !ineligible, Busy: node == exact && busy),
+                response.Content = JsonContent.Create(new PlacementCheckReply(node != exact || !ineligible, Busy: node == exact && busy,
+                    Reason: node == exact && ineligible ? "The fixture refused this request's structured response." : null),
                     options: PeerNetwork.Json);
-            else if (path.EndsWith("/control")) throw new HttpRequestException("fixture uncertain owner");
+            else if (path.EndsWith("/control"))
+            {
+                stopChecks++;
+                if (!confirmStop) throw new HttpRequestException("fixture uncertain owner");
+                response.Content = JsonContent.Create(new AttemptReply(AttemptState.Stopped), options: PeerNetwork.Json);
+            }
             else if (path.EndsWith("/Chat"))
             {
                 if (node == exact && dropsBeforeBody) throw new HttpRequestException("fixture disconnected before submission");
                 await request.Content!.CopyToAsync(Stream.Null);
                 executions.Add(node);
+                using var ticket = JsonDocument.Parse(Convert.FromBase64String(request.Headers.GetValues("Mango-Attempt").Single()));
+                var fields = ticket.RootElement;
+                forwarded.Add((fields.GetProperty("request").GetGuid(), fields.GetProperty("ageMilliseconds").GetInt32(),
+                    fields.GetProperty("remainingMilliseconds").GetInt32()));
+                if (node == exact && failedLoad)
+                {
+                    response.StatusCode = HttpStatusCode.Conflict;
+                    response.Headers.Add("Mango-Attempt-Result", "1");
+                    response.Content = JsonContent.Create(new AttemptReply(AttemptState.Rejected, 409,
+                        "The fixture could not bind its private port.", LoadFailed: true), options: PeerNetwork.Json);
+                    return response;
+                }
+                if (node == exact && stalled)
+                {
+                    started.TrySetResult();
+                    await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, cancellation);
+                }
                 if (uncertain) throw new HttpRequestException("fixture lost after execution");
                 response.Content = new StringContent("{\"id\":\"route-pass\"}", Encoding.UTF8, "application/json");
             }
             else response.StatusCode = HttpStatusCode.NoContent;
             return response;
         };
-        async Task Chat()
+        async Task<LogRouting?> Chat()
         {
             var context = new DefaultHttpContext();
             context.Items[typeof(InferenceAccess)] = new InferenceAccess(null, null, [], KeyPriority.Normal, default);
             context.Request.ContentType = "application/json";
             context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes("{\"model\":\"" + name + "\",\"messages\":[{\"role\":\"user\",\"content\":\"fixture\"}]}"));
             context.Response.Body = new MemoryStream();
-            await network.RouteAsync(InferenceOperation.Chat, context, default);
+            var capture = new LogCapture(network.Logs, network.Logs.Configuration, context)
+            {
+                Entry = new(Guid.NewGuid(), LogKind.Request, clock.GetUtcNow(), network.Snapshot.Self!.Id, "fixture ingress")
+            };
+            await capture.RunAsync(() => network.RouteAsync(InferenceOperation.Chat, context, default));
+            return capture.Entry.Routing;
         }
         await Chat();
         Check(executions.SequenceEqual([alias]), "offline exact falls back to ready alias with one execution");
@@ -111,8 +147,12 @@ internal static class OfflineRouteChecks
         Check(executions.Last() == alias, "an idle alias takes an independent request before a busy exact worker");
         busy = false;
         ineligible = true;
-        await Chat();
+        var loggedRoute = await Chat();
         Check(executions.Last() == alias, "ineligible exact exposes valid alias");
+        Check(loggedRoute is { Valid: true, End: not null } && loggedRoute.Decisions.Any(decision =>
+            decision.Node == exact && decision.Stage == "Placement probe" && decision.Reason.Contains("fixture refused", StringComparison.Ordinal)) &&
+            loggedRoute.Decisions.Any(decision => decision.Node == alias && decision.Stage == "Selected"),
+            "routing logs retain the rejected peer's stated reason and the selected alias");
         ineligible = false;
         dropsBeforeBody = true;
         var submissions = executions.Count;
@@ -126,6 +166,44 @@ internal static class OfflineRouteChecks
         try { await Chat(); throw new InvalidOperationException("expected uncertain result"); }
         catch (ProviderFailure error) when (error.Status == 502) { }
         Check(executions.Count == before + 1 && executions.Last() == exact, "uncertain owner never duplicates onto alias");
+        uncertain = false;
+        typeof(PeerNetwork).GetMethod("RecordContact", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(network, [exact, true, null]);
+        failedLoad = true;
+        before = executions.Count;
+        var loadFailure = await Chat();
+        Check(executions.Skip(before).SequenceEqual([exact, alias]) && loadFailure!.Decisions.Any(decision =>
+            decision.Stage == "Attempt result" && decision.Reason.Contains("private port", StringComparison.Ordinal)),
+            "a confirmed pre-start 409 immediately tries the eligible alternate and explains why");
+        before = executions.Count;
+        await Chat();
+        Check(executions.Skip(before).SequenceEqual([alias]), "a recent hard load failure moves new requests to the healthy alternate");
+        failedLoad = false;
+        clock.Advance(TimeSpan.FromSeconds(161));
+        before = executions.Count;
+        var priorStopChecks = stopChecks;
+        stalled = true;
+        confirmStop = true;
+        var routed = Chat();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromSeconds(60));
+        var routedLog = await routed.WaitAsync(TimeSpan.FromSeconds(5));
+        Check(executions.Skip(before).SequenceEqual([exact, alias]) && stopChecks == priorStopChecks + 1 &&
+            forwarded[^2].Request == forwarded[^1].Request && forwarded[^1].Age == 60_000 &&
+            forwarded[^1].Remaining == forwarded[^2].Remaining - 60_000 &&
+            routedLog!.Decisions.Any(decision => decision.Reason.Contains("no response progress", StringComparison.Ordinal)),
+            "a stalled attempt is fenced before reroute and the next peer receives the original deadline");
+        confirmStop = false;
+        clock.Advance(TimeSpan.FromSeconds(161));
+        started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        before = executions.Count;
+        routed = Chat();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromSeconds(60));
+        try { await routed.WaitAsync(TimeSpan.FromSeconds(5)); throw new InvalidOperationException("expected uncertain stop"); }
+        catch (ProviderFailure error) when (error.Status == 502) { }
+        Check(executions.Skip(before).SequenceEqual([exact]), "a stalled submission with no confirmed stop must not execute twice");
+        stalled = false;
         var candidates = typeof(PeerNetwork).GetMethod("Candidates", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var embedding = new InferenceShape(name, InferenceOperation.Embeddings, ["text"], false, false, 1, 0, 0, 1, 1, null, null);
         var catalog = records.Catalogs.Select(row => row with { Models = row.Models.Select(model => model with
@@ -134,11 +212,11 @@ internal static class OfflineRouteChecks
             EmbeddingSpace = row.Node == exact ? "exact-space" : "other-space"
         }).ToArray() }).ToArray();
         Field("snapshot", new PeerSnapshot(network.Snapshot.Disk with { Records = records with { Catalogs = catalog } }, network.Snapshot.Token));
-        Check(((PlacementChoice[])candidates.Invoke(network, [embedding])!).Length == 0,
+        Check(((PlacementChoice[])candidates.Invoke(network, [embedding, null])!).Length == 0,
             "offline exact embedding cannot silently switch vector spaces");
         catalog = catalog.Select(row => row with { Models = row.Models.Select(model => model with { EmbeddingSpace = "exact-space" }).ToArray() }).ToArray();
         Field("snapshot", new PeerSnapshot(network.Snapshot.Disk with { Records = records with { Catalogs = catalog } }, network.Snapshot.Token));
-        Check(((PlacementChoice[])candidates.Invoke(network, [embedding])!).Length == 1,
+        Check(((PlacementChoice[])candidates.Invoke(network, [embedding, null])!).Length == 1,
             "compatible embedding space permits reachable alias fallback");
         using var updates = new ManagedUpdates(directory, "", settings, network, false);
         network.Updates = updates;
@@ -155,7 +233,7 @@ internal static class OfflineRouteChecks
     private static void Check(bool value, string reason) { if (!value) throw new InvalidOperationException(reason); }
     private sealed class Handler : HttpMessageHandler
     {
-        public Func<HttpRequestMessage, Task<HttpResponseMessage>> Respond = null!;
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation) => Respond(request);
+        public Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> Respond = null!;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellation) => Respond(request, cancellation);
     }
 }

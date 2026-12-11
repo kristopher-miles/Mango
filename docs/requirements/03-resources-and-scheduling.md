@@ -110,6 +110,8 @@ When the provider inventory alone marks a worker busy, recheck provider occupanc
 
 **MOVE-05 — C, Q20/Q29.** The ingress retains enough request state to reroute after a serving-node/network failure while its client remains connected. Distinguish failure from uncertain reachability: a timeout alone does not prove remote execution stopped; cancellation acknowledgment or bounded execution expiry can establish safe retry ownership. If no safe destination exists, fail the client. Client disconnect has no resume guarantee; forward cancellation to the serving node to avoid wasted work. Ingress-process loss does not require durable queue recovery.
 
+Return a confirmed preparation failure immediately. Before reconsidering a deferred placement, try the remaining viable deployments using fresh placement checks. When another host can start, limit how long the selected attempt can go without a response and confirm its stop before transferring ownership. Retain the original request deadline. Log the input requirements, candidate exclusions, placement probes, selection, and retry outcome with the request when request logging is enabled.
+
 ## Scheduling examples
 
 | Situation | Required or proposed outcome |
