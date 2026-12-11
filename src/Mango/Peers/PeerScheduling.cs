@@ -159,6 +159,10 @@ internal sealed partial class PeerNetwork
             .Concat(models.Any(model => model.Inputs.Contains("image")) ? new[] { "vision" } : [])
             .Concat(models.Any(model => model.ClientTools) ? new[] { "tools" } : []).Distinct().Order().ToArray()
         };
+        var chat = models.Where(model => model.Operations.Contains(InferenceOperation.Chat)).ToArray();
+        if (chat.Length > 0 && access?.Allows(InferenceOperation.Chat) != false)
+            row["reasoning_efforts"] = (chat[0].ReasoningEfforts ?? []).Where(effort =>
+                chat.All(model => model.ReasoningEfforts?.Contains(effort) == true)).ToArray();
         // A pooled alias advertises capacity from eligible deployments, independently of benchmarks.
         var pooled = models.Count(model => string.Equals(model.EffectiveAlias, alias, StringComparison.OrdinalIgnoreCase)) > 1;
         var context = pooled ? models.Select(model => model.Context).DefaultIfEmpty().Max()
@@ -736,7 +740,7 @@ internal sealed partial class PeerNetwork
                 exclusiveBlocker: ProviderCatalog.ExclusiveBlocker(view, endpoint), modeSwitch: modeSwitch),
             Origin: model.Model.Origin, SourceDevice: SafeDetail(model.Model.SourceDevice, 100),
             ProviderIdentifiers: model.ProviderIdentifiers, Yolo: model.Yolo, Busy: model.Busy || model.Instance?.Busy == true,
-            DiscoveryInputs: model.Instance is null ? model.Model.DiscoveryInputs : null);
+            DiscoveryInputs: model.Instance is null ? model.Model.DiscoveryInputs : null, ReasoningEfforts: model.Model.ReasoningEfforts);
     }
 
     private PlacementChoice[] Candidates(InferenceShape shape, RoutingLog? routingLog = null)

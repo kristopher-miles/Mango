@@ -86,7 +86,7 @@ internal sealed class UnslothAdapter(HttpClient http, ProviderEndpoint endpoint)
                 managementId: managementId, installed: operation != InferenceOperation.SystemOne || isLoaded,
                 supportsLoad: operation is InferenceOperation.Transcription ||
                     operation is not (null or InferenceOperation.SystemOne) && localRef is not null && format is not null,
-                supportsUnload: operation is not (null or InferenceOperation.SystemOne), format: format));
+                supportsUnload: operation is not (null or InferenceOperation.SystemOne), format: format) with { ReasoningEfforts = ReportedEfforts(row) });
         }
         if (image.IsTrue("loaded") && image.Text("repo_id") is { Length: > 0 } repo)
         {

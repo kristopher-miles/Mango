@@ -17,6 +17,7 @@ internal sealed class BasaltAdapter(HttpClient http, ProviderEndpoint endpoint, 
     private string? bearer;
     private string? generation;
     private Uri? listeningAddress;
+    private (string? Generation, string[]? Levels)? observedEfforts;
     private volatile int allocationFailed;
 
     private sealed record Setup(string Model, string Pack, int Context, bool Vision);
@@ -64,6 +65,7 @@ internal sealed class BasaltAdapter(HttpClient http, ProviderEndpoint endpoint, 
         var pid = OwnedProcessId;
         ProviderInstance[] instances = [];
         var vision = setup.Vision;
+        string[]? efforts = null;
         if (pid.HasValue)
         {
             var health = await JsonAsync("/health", cancellation);
@@ -73,11 +75,18 @@ internal sealed class BasaltAdapter(HttpClient http, ProviderEndpoint endpoint, 
                 var busy = await CheckBusyAsync(cancellation);
                 instances = [new(setup.Model, context, 1, ProviderIdentity.Hash(setup.Pack, generation), busy, generation)];
                 vision = health.IsTrue("images");
+                if (observedEfforts is not { } cached || cached.Generation != generation)
+                {
+                    try { efforts = ReportedEfforts(default, await JsonAsync("/props", cancellation, optional: true)); }
+                    catch (ProviderFailure) { /* Optional template metadata does not affect serving readiness. */ }
+                    observedEfforts = (generation, efforts);
+                }
+                else efforts = cached.Levels;
             }
         }
         var model = Model(setup.Model, setup.Model, null, vision ? ["text", "image"] : ["text"], ["text"],
             [InferenceOperation.Chat], instances, setup.Context, tools: true, structured: true,
-            artifactBytes: new FileInfo(setup.Pack).Length, format: "Basalt") with { PreparedContext = setup.Context, LocalLoadPath = setup.Pack };
+            artifactBytes: new FileInfo(setup.Pack).Length, format: "Basalt") with { PreparedContext = setup.Context, LocalLoadPath = setup.Pack, ReasoningEfforts = efforts };
         return new(null, [model], true, true, pid.HasValue, pid, 1, LoadsSettled: true);
     }
 

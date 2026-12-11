@@ -55,7 +55,7 @@ internal sealed record ObservedDeployment(string Id, string DisplayName, string?
     Dictionary<string, int?>? EffectiveRatings = null, ModelServing? EffectiveServing = null, IntentReport? Intent = null,
     bool Busy = false, int BenchmarksComplete = 0, int BenchmarksPartial = 0, ServingReadiness? Readiness = null,
     ModelOrigin? Origin = null, string? SourceDevice = null, string[]? ProviderIdentifiers = null, bool Yolo = false,
-    string[]? DiscoveryInputs = null);
+    string[]? DiscoveryInputs = null, string[]? ReasoningEfforts = null);
 internal sealed record ObservedWorkload(Workload Limit, double? PromptMilliseconds, double? CacheSavingsMilliseconds,
     int Slots = 1, bool Qualified = false, double? GenerationTokensPerSecond = null, bool? ProviderGenerationRate = null);
 internal sealed record NodeCatalog(Guid Node, Revision Revision, string Name, LocalRole Role, ObservedDeployment[] Models,
@@ -333,6 +333,7 @@ internal static class PeerValidation
                     model.Inputs is { Length: <= 16 } && model.Outputs is { Length: <= 16 } &&
                     model.Operations is { Length: <= 6 } && model.Operations.All(Enum.IsDefined) &&
                     model.EmbeddingEncodings is null or { Length: <= 8 } &&
+                    (model.ReasoningEfforts is null || model.ReasoningEfforts.Length <= 32 && model.ReasoningEfforts.All(ProviderIdentity.ValidEffort)) &&
                     (model.ProviderIdentifiers is null || model.ProviderIdentifiers.Length <= 2 &&
                         model.ProviderIdentifiers.All(ProviderIdentity.ValidIdentifier)) &&
                     (model.EffectiveAlias is null || ValidModelSettings(model.EffectiveAlias, model.EffectiveRatings, model.EffectiveServing)) &&

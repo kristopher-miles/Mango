@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Mango · Webchat prototype</title><base href="../../src/Mango/wwwroot/"><link rel="stylesheet" href="mango.css">
+<style>
+body.studio{--tone:var(--green);display:grid;grid-template-columns:250px minmax(0,1fr);height:100dvh;margin:0;overflow:hidden}
+.studio :is(button,select,input,textarea){font:inherit}
+.studio button,.studio select{cursor:pointer}
+.studio button:disabled{cursor:default}
+.studio .icon{width:36px;height:36px;padding:0;background:transparent;color:var(--muted);border:1px solid transparent}
+.studio .icon:hover,.studio .entry:hover{color:var(--ink);background:var(--hover)}
+.studio .glyph{width:18px;height:18px}
+#library{display:flex;flex-direction:column;background:var(--bar);border-right:1px solid var(--line);min-height:0;z-index:2;padding:24px 14px 14px;gap:18px}
+.studio .wordmark{display:flex;gap:9px;align-items:center;margin:1px 9px;color:var(--ink);font-size:21px;font-weight:680;letter-spacing:-1px;text-decoration:none}
+.wordmark small{color:var(--muted);font-size:13px;font-weight:450;letter-spacing:0;border-left:1px solid var(--line);margin-left:3px;padding-left:12px}
+#new{justify-content:flex-start;padding-left:14px;min-height:39px;color:var(--green);border:1px solid var(--control-line);background:transparent}
+.studio .eyebrow,.studio .speaker{font-size:10px;letter-spacing:.14em;text-transform:uppercase;font-weight:650;color:var(--muted)}
+#library h2{margin:9px 9px -9px}
+#sessions{display:flex;flex-direction:column;gap:3px;overflow:auto;flex:1}
+.studio .entry{display:flex;gap:10px;color:var(--muted);background:transparent;justify-content:flex-start;text-align:left;width:100%;min-height:41px;padding:8px;font-size:13px;font-weight:450}
+.entry span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.entry .hint{margin-left:auto;color:var(--warn);font-size:14px}
+.studio .entry[aria-current=true]{background:var(--green-soft);color:var(--green)}
+.studio footer,.studio .toolbar,.studio .tools,.studio .compose-actions,.studio .modes,.studio .sessionhead,.studio .stamp{display:flex;align-items:center;gap:8px}
+.studio footer{border-top:1px solid var(--line);padding-top:12px;justify-content:space-between}
+.studio footer button{color:var(--muted);background:transparent;font-size:13px}
+.studio main{padding:0;display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-width:0;overflow:hidden;scrollbar-gutter:auto}
+.studio .toolbar{min-height:66px;justify-content:space-between;padding:10px clamp(14px,3vw,44px);border-bottom:1px solid var(--line);gap:10px}
+.modes{flex-wrap:wrap}
+.modes button{font-weight:500;color:var(--muted);background:transparent;font-size:13px;padding:6px 10px;min-height:32px}
+.modes button[aria-pressed=true]{color:var(--ink);background:var(--hover)}
+#pulse{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
+#pulse svg{width:42px;height:18px;stroke:var(--green);fill:none;stroke-width:2}
+#scroll{overflow:auto;scrollbar-gutter:stable both-edges}
+.studio .sheet,.studio .dock{width:min(800px,calc(100% - 64px));margin:auto}
+.studio .sheet{padding:clamp(26px,6vh,64px) 0 20px}
+.studio .stamp{color:var(--tone);font-size:11px;letter-spacing:.14em;text-transform:uppercase;font-weight:650}
+.stamp .glyph{width:16px}
+.studio h1{font:500 clamp(30px,3vw,46px)/1.13 Georgia,serif;letter-spacing:-.04em;margin:12px 0}
+.sessionhead{justify-content:space-between;align-items:flex-start}
+.studio .modelrow{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:8px 0 24px}
+.studio select,.studio input,.studio textarea{border:1px solid var(--control-line);border-radius:7px;background:var(--surface);color:var(--ink);padding:8px;min-width:0;max-width:100%}
+.studio select{font-size:13px;min-height:32px}
+.studio .turn{border-top:1px solid var(--line);padding:17px 0}
+.studio .turn p{margin:6px 0 0;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65}
+.studio .result{margin-top:15px;padding:16px 18px;background:var(--surface);border:1px solid var(--line);border-radius:10px}
+.studio .result .speaker{color:var(--tone)}
+.studio .dock{padding:10px 0 24px}
+.studio .composer{border:1px solid var(--control-line);border-radius:14px;padding:12px 14px;background:var(--surface);box-shadow:0 4px 20px #0001}
+.studio .composer:focus-within{border-color:var(--tone)}
+.studio #prompt{width:100%;resize:vertical;max-height:22vh;min-height:48px;display:block;background:transparent;border:0;padding:4px;outline:none}
+.studio .compose-actions{justify-content:space-between;flex-wrap:wrap}
+.studio #send{background:var(--tone);color:var(--on-green);font-size:13px;min-height:34px}
+.studio label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
+.studio .fields{display:flex;flex-wrap:wrap;gap:8px;padding:10px 0}
+.fields label{flex:1 1 80px}.fields .wide{flex-basis:100%}
+.studio .facts{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.studio .fact{font-size:11px;border:1px solid var(--line);color:var(--muted);padding:2px 7px;border-radius:5px;overflow-wrap:anywhere}
+.studio .gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr));gap:9px;margin-top:10px}
+.gallery img{border-radius:6px;max-width:100%;max-height:48vh;object-fit:contain}
+.studio audio{width:min(100%,480px);margin:10px 0 0}
+.studio .answer{display:flex;gap:14px;flex-wrap:wrap;align-items:baseline;justify-content:space-between;border-top:1px solid var(--line);padding:9px 0}
+.studio .answer strong{font:500 20px Georgia,serif;color:var(--tone)}
+#feedback{color:var(--warn);font-size:13px;white-space:pre-wrap;overflow-wrap:anywhere}
+#feedback:empty{display:none}
+.studio #menu{display:none}
+.studio dialog{max-width:min(440px,calc(100% - 32px));width:100%;background:var(--surface);color:var(--ink);border:1px solid var(--control-line);border-radius:12px}
+.studio dialog form{display:grid;gap:14px}
+.studio .dialog-actions{display:flex;justify-content:flex-end;gap:8px}
+body[data-mode=images]{--tone:var(--warn)}
+body[data-mode=speech],body[data-mode=transcription]{--tone:var(--ram)}
+body[data-mode=systemone]{--tone:var(--vram)}
+@media(max-width:1050px){body.studio{grid-template-columns:205px minmax(0,1fr)}.modes button{padding:6px}.modes .glyph{width:15px}}
+@media(max-width:780px){body.studio{display:block}.studio main{height:100%}.studio #menu{display:inline-flex}#library{display:none;position:fixed;inset:0 auto 0 0;width:min(280px,85vw);box-shadow:18px 0 70px #0008}#library.open{display:flex}.studio .sheet,.studio .dock{width:calc(100% - 32px)}.studio .toolbar{padding:8px;min-height:54px}.studio .modes{gap:0}.modes button span{display:none}.modes button{min-width:32px}.studio .sheet{padding-top:24px}.studio .dock{padding-bottom:12px}.studio #pulse{font-size:10px;gap:2px}#pulse svg{width:24px}.studio .fields{max-height:25vh;overflow:auto}}
+@media(max-width:460px){.studio .toolbar{gap:0}.studio #pulse svg{display:none}.studio .sheet,.studio .dock{width:calc(100% - 22px)}}
+</style></head>
+<body class="studio"><aside id="library" aria-label="Session library">
+<div class="wordmark"><img src="mango.svg" alt="" width="29" height="29"> Mango <small>Webchat</small></div>
+<button id="new">＋ New session</button><h2 class="eyebrow">Saved sessions</h2><nav id="sessions" aria-label="Saved sessions"></nav>
+<footer><button id="api-key">⚿ API key</button><button class="icon" id="theme-toggle" title="Switch theme" aria-label="Switch theme"><svg class="glyph"><use href="glyphs.svg#sun"></use></svg></button></footer></aside>
+<main><header class="toolbar"><button class="icon" id="menu" aria-label="Saved sessions" title="Saved sessions">☰</button><nav class="modes" aria-label="Session type"></nav><div id="pulse" tabindex="0" title="Network queue and observed output rate"><svg viewBox="0 0 44 20" aria-hidden="true"><polyline points="0,15 8,15 16,10 24,13 32,7 44,9"/></svg><span>2 queued</span></div></header>
+<div id="scroll"><div class="sheet"><div class="sessionhead"><div><div class="stamp" id="stamp"></div><h1 id="title"></h1></div><button class="icon" id="remove" title="Delete session" aria-label="Delete session">×</button></div><div class="modelrow"><select id="model" title="Model" aria-label="Model"></select><select id="effort" title="Reasoning effort" aria-label="Reasoning effort" hidden></select></div><div id="turns"></div></div></div>
+<div class="dock"><p id="feedback" role="status"></p><form class="composer"><div id="options" class="fields" hidden></div><textarea id="prompt" rows="2" aria-label="Prompt"></textarea><div id="files" class="facts"></div><div class="compose-actions"><div class="tools"><button class="icon" id="attach" type="button" title="Attach files" aria-label="Attach files">＋</button><input id="upload" type="file" multiple hidden><button class="icon" id="adjust" type="button" aria-label="Session controls" title="Session controls">☷</button></div><button id="send" type="submit"></button></div></form></div></main>
+<script>
+const modes={chat:['Chat','chat','Orchard field notes','bonsai-2.5-27b','Summarize the orchard survey.','The north grove is ready for harvest. Fruit in the sheltered rows needs another week.'],images:['Image','image','Botanical study','sdxs-512-dreamshaper','A botanical plate of a ripe mango and two leaves.','512 × 512 · 2 outputs · 6 steps'],speech:['Audio','speaker','Harvest announcement','kokoro-82m','The first mangoes of the season are ready.','WAV · 1.0×'],systemone:['Decision','bolt','Harvest assessment','fastino_glide-9b','The fruit gives slightly when pressed and smells sweet at the stem.','Ripe for harvest'],embeddings:['Embed','embeddings','Orchard vocabulary','pplx-embed-v1-0.6b','Mango harvest','Vector · 1024 dimensions']};
+function icon(id){return '<svg class="glyph" aria-hidden="true"><use href="glyphs.svg#'+id+'"></use></svg>'}
+for(const [k,m] of Object.entries(modes)){document.querySelector('.modes').insertAdjacentHTML('beforeend','<button data-k="'+k+'">'+icon(m[1])+'<span>'+m[0]+'</span></button>');sessions.insertAdjacentHTML('beforeend','<button class="entry" data-k="'+k+'">'+icon(m[1])+'<span>'+m[2]+'</span>'+(['images','speech'].includes(k)?'<small class="hint" title="Media outputs expire between visits">◷</small>':'')+'</button>')}
+function show(k){const m=modes[k];document.body.dataset.mode=k;document.querySelector('#title').textContent=m[2];stamp.innerHTML=icon(m[1])+m[0];model.innerHTML='<option>'+m[3]+'</option>';turns.innerHTML='<article class="turn"><span class="speaker">You</span><p>'+m[4]+'</p><div class="result"><span class="speaker">'+m[0]+' result</span>'+(k==='systemone'?'<div class="answer">'+m[5]+'<strong>0.98</strong></div>':'<p>'+m[5]+'</p>')+'</div></article>';document.querySelector('#prompt').placeholder={chat:'Message the model…',images:'Describe an image…',speech:'Text to speak…',systemone:'Describe the state…',embeddings:'Enter text…'}[k];send.textContent=k==='chat'?'Send ↗':'Generate ↗';for(const b of document.querySelectorAll('[data-k]'))b.setAttribute(b.classList.contains('entry')?'aria-current':'aria-pressed',String(b.dataset.k===k));options.hidden=!['images','systemone','speech'].includes(k);options.innerHTML=(k==='images'?['Negative prompt','Size','Outputs','Steps','Guidance','Seed']:k==='systemone'?['Question']:['Voice','Speed','Format']).map(x=>'<label>'+x+'<input value="'+({Question:'Is the fruit ripe?',Size:'512x512',Outputs:'2',Steps:'6',Speed:'1',Format:'WAV'}[x]||'')+'"></label>').join('');library.classList.remove('open')}
+document.onclick=e=>{const b=e.target.closest('[data-k]');if(b)show(b.dataset.k)};menu.onclick=()=>library.classList.toggle('open');document.querySelector('form').onsubmit=e=>e.preventDefault();show('systemone');
+</script></body></html>

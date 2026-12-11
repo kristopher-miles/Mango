@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Net.Http.Json;
 using Mango.Host;
 using Mango.Peers;
 
@@ -28,6 +29,35 @@ internal static class WebUiChecks
         await store.UpdateAsync(current => Patch("dailyUpdates", true, false).Apply(current, 2048));
         Check(store.Value is { DailyUpdates: true, Role: LocalRole.Contributor, SampleSeconds: 4 }, "maintenance update keeps local protection");
         Console.WriteLine("WebUI preference validation and concurrent-writer checks passed.");
+    }
+
+    internal static async Task CheckChatHostAsync(HttpClient http, Uri console)
+    {
+        var settings = new Uri(console, "/api/local/webchat");
+        var off = WebChatSettings.Off;
+        int port;
+        using (var free = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))
+        {
+            free.Start();
+            port = ((System.Net.IPEndPoint)free.LocalEndpoint).Port;
+        }
+        var on = new WebChatSettings("localhost", port);
+        var origin = new Uri(on.Origin()!);
+        using var start = await http.PutAsJsonAsync(settings, new WebChatUpdate(on, off));
+        start.EnsureSuccessStatusCode();
+        using var page = await http.GetAsync(origin);
+        Check((await page.Content.ReadAsStringAsync()).Contains("Mango · Webchat"), "dedicated Webchat listener serves the studio");
+        using var api = await http.GetAsync(new Uri(origin, "/v1/models"));
+        Check(api.StatusCode == System.Net.HttpStatusCode.Unauthorized, "Webchat requires an inference key even with a console token");
+        using var admin = await http.GetAsync(new Uri(origin, "/api/local/settings"));
+        Check(admin.StatusCode == System.Net.HttpStatusCode.NotFound, "Webchat cannot serve administration");
+        using var conflict = await http.PutAsJsonAsync(settings, new WebChatUpdate(off, off));
+        Check(conflict.StatusCode == System.Net.HttpStatusCode.Conflict, "stale Webchat configuration rejected");
+        using var invalid = await http.PutAsJsonAsync(settings, new WebChatUpdate(on with { Mode = "http", Address = "0.0.0.0" }, on));
+        Check(invalid.StatusCode == System.Net.HttpStatusCode.BadRequest, "LAN exposure needs a specific interface");
+        using var stop = await http.PutAsJsonAsync(settings, new WebChatUpdate(off, on));
+        stop.EnsureSuccessStatusCode();
+        Console.WriteLine("Webchat listener and authorization checks passed.");
     }
 
     private static void Reject(int status, Action work)

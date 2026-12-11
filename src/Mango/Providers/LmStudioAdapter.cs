@@ -74,6 +74,7 @@ internal sealed class LmStudioAdapter(HttpClient http, ProviderEndpoint endpoint
                 artifactBytes: row.Long("size_bytes"), format: row.Text("format"),
                 mediaTokensPerItem: Generic ? row.Number("media_tokens_per_item") : null) with
             {
+                ReasoningEfforts = ReportedEfforts(row),
                 NativeLoadPeak = Generic ? ReadLoadPeak(row.Get("load_peak_bytes")) : null,
                 NativePeakContext = Generic ? row.Get("load_peak_bytes").Number("context_length") : null
             });

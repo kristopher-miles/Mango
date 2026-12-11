@@ -87,7 +87,7 @@ internal sealed class LlamaAdapter(HttpClient http, ProviderEndpoint endpoint) :
                 structured: operations.Contains(InferenceOperation.Chat),
                 dimensions: operations.Contains(InferenceOperation.Embeddings) ? meta.Number("n_embd") : null,
                 encodings: operations.Contains(InferenceOperation.Embeddings) ? ["base64", "float"] : [],
-                artifactBytes: meta.Long("size"), installed: state is not ("downloading" or "incomplete"), format: "gguf");
+                artifactBytes: meta.Long("size"), installed: state is not ("downloading" or "incomplete"), format: "gguf") with { ReasoningEfforts = ReportedEfforts(row, props) };
             models.Add(configured is null ? model : model with { Id = configured.Id });
         }
         return new(version, models.ToArray(), Managed && (Router || CanLaunch), Managed && (Router || OwnedProcessId.HasValue),

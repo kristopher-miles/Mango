@@ -35,6 +35,15 @@ internal abstract class ProviderAdapter(HttpClient http, ProviderEndpoint endpoi
     public virtual Task ConfirmDeploymentAsync(InferenceOperation operation, ProviderModel model, ProviderInstance instance,
         CancellationToken cancellation) => Task.CompletedTask;
     public virtual void Prepare(InferenceOperation operation, JsonObject payload) { }
+    // llama.cpp-compatible runtimes expose the standard effort control through template capabilities.
+    protected static string[]? ReportedEfforts(JsonElement row, JsonElement properties = default)
+    {
+        var levels = row.Get("capabilities").Get("reasoning").Get("allowed_options").Strings()
+            .Concat(row.Get("reasoning_efforts").Strings()).Where(ProviderIdentity.ValidEffort).Distinct().Take(32).ToArray();
+        if (levels.Length > 0) return levels;
+        return properties.Get("chat_template_caps").IsTrue("supports_reasoning_effort") ? ["low", "medium", "high"] : null;
+    }
+
     public virtual bool TransparentInference => false;
     public virtual bool ValidatesChatContext => false;
     protected virtual string InferenceQuery => "";

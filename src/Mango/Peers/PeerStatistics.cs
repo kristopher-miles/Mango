@@ -16,7 +16,8 @@ internal sealed record NodeActivity(Guid Id, string Name, LocalRole Role, bool A
     long? PromptTokensLast10Minutes, long? OutputTokensLast10Minutes, ActivityRequest[] Requests, string? PauseReason,
     Guid? CounterEpoch = null, long? CompletedRequests = null, long? PromptTokensTotal = null, long? OutputTokensTotal = null,
     long? PromptTokensUnreported = null, long? OutputTokensUnreported = null, DateTimeOffset? ResourceObservedAt = null,
-    double? CpuPercent = null, double? GpuPercent = null, long? RamUsedBytes = null, long? RamTotalBytes = null);
+    double? CpuPercent = null, double? GpuPercent = null, long? RamUsedBytes = null, long? RamTotalBytes = null,
+    double? RecentGenerationRate = null, DateTimeOffset? RateObservedAt = null);
 
 internal sealed partial class PeerNetwork
 {
@@ -30,7 +31,7 @@ internal sealed partial class PeerNetwork
     private ActivityCounters activityCounters = new(Guid.NewGuid());
 
     private sealed record NetworkService(Guid Request, Guid Origin, string Model, DateTimeOffset At,
-        Guid? Key, string? Source, int? PromptTokens, int? OutputTokens);
+        Guid? Key, string? Source, int? PromptTokens, int? OutputTokens, double? GenerationRate);
     private readonly record struct ActivityCounters(Guid Epoch, long Completed = 0, long Prompt = 0, long Output = 0,
         long PromptUnreported = 0, long OutputUnreported = 0);
 
@@ -57,7 +58,7 @@ internal sealed partial class PeerNetwork
             OutputUnreported = activityCounters.OutputUnreported + (output is null && generatesText ? 1 : 0)
         };
         networkServices.Enqueue(new(ticket.Request, origin, ActivityModelName(model, payload.Alias), now, access.KeyId,
-            ticket.Source?.Address, prompt, output));
+            ticket.Source?.Address, prompt, output, result.Timing?.TokensPerSecond ?? payload.Usage.TokensPerSecond));
     }
 
     internal async Task<NodeActivity> ReadNodeActivityAsync(bool detail, CancellationToken cancellation)
@@ -105,9 +106,10 @@ internal sealed partial class PeerNetwork
         }
         var history = memory.Concat(retained.Select(entry => new NetworkService(entry.Request ?? entry.Id,
                 entry.Ingress ?? Guid.Empty, ActivityModelName(localModels.GetValueOrDefault(entry.Deployment ?? ""), entry.Alias),
-                entry.CompletedAt ?? entry.At, entry.Key, entry.Source?.Address, entry.PromptTokens, entry.OutputTokens)))
+                entry.CompletedAt ?? entry.At, entry.Key, entry.Source?.Address, entry.PromptTokens, entry.OutputTokens, entry.TokensPerSecond)))
             .DistinctBy(item => item.Request).OrderByDescending(item => item.At).ToArray();
         var recent = history.Where(item => item.At > cutoff).ToArray();
+        var measured = recent.FirstOrDefault(item => item.GenerationRate > 0);
         var active = currentWork.Where(item => item.State == AttemptState.Running).ToArray();
         var clients = recent.Select(item => (item.Key, item.Source, Ingress: item.Key is null && item.Source is null ? item.Origin : Guid.Empty))
             .Concat(active.Select(item => (item.Key, Source: item.Source.Address,
@@ -138,7 +140,7 @@ internal sealed partial class PeerNetwork
             accepting || role == LocalRole.Leech ? null : serving.Draining ? "Mango maintenance" : protection?.Status.Reason,
             counters?.Epoch, counters?.Completed, counters?.Prompt, counters?.Output, counters?.PromptUnreported, counters?.OutputUnreported,
             detail ? resources?.At : null, detail ? resources?.CpuPercent : null, detail ? resources?.GpuPercent : null,
-            detail ? resources?.RamUsedBytes : null, detail ? resources?.RamTotalBytes : null);
+            detail ? resources?.RamUsedBytes : null, detail ? resources?.RamTotalBytes : null, measured?.GenerationRate, measured?.At);
     }
 
     private async Task<(LogEntry[] Entries, bool Truncated)> StatisticsArchiveAsync(LogConfiguration log, DateTimeOffset cutoff,
@@ -194,6 +196,11 @@ internal sealed partial class PeerNetwork
         return new
         {
             ObservedAt = clock.GetUtcNow(), MinimumRating = minimum, WindowSeconds = 600, OpenAfterSeconds = 300,
+            GenerationTokensPerSecond = nodes.Where(node => node.RecentGenerationRate > 0 && node.RateObservedAt.HasValue)
+                .MaxBy(node => node.RateObservedAt)?.RecentGenerationRate,
+            Waiting = nodes.Sum(node => node.Waiting), Running = nodes.Sum(node => node.Running),
+            OutputTokensLast10Minutes = nodes.Any(node => node.OutputTokensLast10Minutes.HasValue)
+                ? nodes.Sum(node => node.OutputTokensLast10Minutes) : null,
             FirstClassNodes = nodes.Count(node => FirstClass(node, minimum)), OpenFirstClassNodes = nodes.Count(node => OpenFirstClass(node, minimum)),
             Nodes = nodes.Select(node => new
             {

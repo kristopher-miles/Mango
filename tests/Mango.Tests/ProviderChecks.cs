@@ -120,6 +120,12 @@ internal static class ProviderChecks
         var observed = new ObservedDeployment("fixture", "fixture", null, null, ["text", "image"], ["text"],
             [InferenceOperation.Chat], 262144, null, true, true, null, 1, null, "fixture", ClientTools: true);
         var catalogue = JsonSerializer.SerializeToElement(PeerNetwork.DescribeModel("fixture", [observed]));
+        var effortModel = observed with { ReasoningEfforts = ["low", "high"] };
+        var overlap = JsonSerializer.SerializeToElement(PeerNetwork.DescribeModel("fixture",
+            [effortModel, observed with { ReasoningEfforts = ["high"] }]));
+        Check(overlap.GetProperty("reasoning_efforts")[0].GetString() == "high" && overlap.GetProperty("reasoning_efforts").GetArrayLength() == 1 &&
+            JsonSerializer.SerializeToElement(PeerNetwork.DescribeModel("fixture", [effortModel, observed]))
+                .GetProperty("reasoning_efforts").GetArrayLength() == 0, "pooled effort options require support from every chat deployment");
         Check(catalogue.GetProperty("context_size").GetInt32() == 262144 &&
             catalogue.GetProperty("capabilities").EnumerateArray().Any(value => value.GetString() == "vision"),
             "catalogue preserves observed loaded context and vision");

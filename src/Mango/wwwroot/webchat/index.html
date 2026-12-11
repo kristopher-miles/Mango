@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Mango · Webchat</title>
+  <link rel="icon" href="/mango.svg">
+  <script src="/theme.js"></script>
+  <link rel="stylesheet" href="/mango.css">
+  <link rel="stylesheet" href="/studio.css">
+  <script src="/studio.js" defer></script>
+</head>
+<body class="studio">
+  <aside id="library" aria-label="Session library">
+    <div class="wordmark"><img src="/mango.svg" alt="" width="29" height="29"> Mango <small>Webchat</small></div>
+    <button id="new">＋ New session</button>
+    <h2 class="eyebrow">Saved sessions</h2>
+    <nav id="sessions" aria-label="Saved sessions"></nav>
+    <footer>
+      <button id="api-key"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#key"></use></svg> API key</button>
+      <button class="icon" id="theme-toggle" title="Switch theme" aria-label="Switch theme">
+        <svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#sun"></use></svg>
+      </button>
+    </footer>
+  </aside>
+  <main>
+    <header class="toolbar">
+      <button class="icon" id="menu" aria-label="Saved sessions" title="Saved sessions">☰</button>
+      <nav class="modes" aria-label="Session type"></nav>
+      <div id="pulse" tabindex="0" title="Network queue and observed output rate">
+        <svg viewBox="0 0 44 20" aria-hidden="true"><polyline points=""></polyline></svg><span>—</span>
+      </div>
+    </header>
+    <div id="scroll">
+      <div class="sheet">
+        <div class="sessionhead">
+          <div><div class="stamp" id="stamp"></div><h1 id="title"></h1></div>
+          <div class="tools">
+            <button class="icon" id="rename" title="Rename session" aria-label="Rename session" hidden></button>
+            <button class="icon" id="remove" title="Delete session" aria-label="Delete session" hidden></button>
+          </div>
+        </div>
+        <div class="modelrow">
+          <select id="model" title="Model" aria-label="Model"></select>
+          <select id="effort" title="Reasoning effort" aria-label="Reasoning effort" hidden></select>
+        </div>
+        <div id="turns"></div>
+      </div>
+    </div>
+    <div class="dock">
+      <p id="feedback" role="status"></p>
+      <form class="composer">
+        <div id="options" class="fields" hidden></div>
+        <textarea id="prompt" rows="2" aria-label="Prompt"></textarea>
+        <div id="files" class="facts"></div>
+        <div class="compose-actions">
+          <div class="tools">
+            <button class="icon" id="attach" type="button" title="Attach files" aria-label="Attach files"></button>
+            <input id="upload" type="file" multiple hidden>
+            <button class="icon" id="adjust" type="button" title="Session controls" aria-label="Session controls" aria-controls="options"></button>
+          </div>
+          <button id="send" type="submit"></button>
+        </div>
+      </form>
+    </div>
+  </main>
+  <dialog id="key-dialog" aria-labelledby="key-title">
+    <form>
+      <h2 id="key-title">Inference API key</h2>
+      <label>API key<input id="credential" type="password" autocomplete="off" spellcheck="false"></label>
+      <div class="dialog-actions">
+        <button id="dismiss" type="button" class="quiet">Cancel</button>
+        <button type="submit">Save key</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="session-dialog" aria-labelledby="session-action-title">
+    <form method="dialog">
+      <h2 id="session-action-title"></h2>
+      <label id="session-name-label">Session name<input id="session-name" maxlength="160" required></label>
+      <div class="dialog-actions">
+        <button value="cancel" class="quiet" formnovalidate>Cancel</button>
+        <button id="session-apply" value="apply"></button>
+      </div>
+    </form>
+  </dialog>
+</body>
+</html>

@@ -130,6 +130,7 @@ internal static class Program
         using var updates = new ManagedUpdates(directory, options.RestartArguments(), settings, peers, options.UpdateReady is not null);
         peers.Updates = updates;
         var ingress = new PublicIngress(directory, peers);
+        var webChat = new WebChatHost(directory, peers);
         var web = new LocalWeb();
         try
         {
@@ -149,8 +150,9 @@ internal static class Program
             tray!.EnsureIcon();
 #endif
             ingress?.InitializeAsync().GetAwaiter().GetResult();
+            webChat.InitializeAsync().GetAwaiter().GetResult();
             var startup = new LoginStartup(options.DataDirectory);
-            var app = web.Build(loopbackPort, directory, settings, startup, providers, peers, ingress);
+            var app = web.Build(loopbackPort, directory, settings, startup, providers, peers, ingress, webChat: webChat);
             int? unavailablePort = null;
             try
             {
@@ -159,7 +161,7 @@ internal static class Program
                 {
                     app.DisposeAsync().AsTask().GetAwaiter().GetResult();
                     unavailablePort = loopbackPort;
-                    app = web.Build(0, directory, settings, startup, providers, peers, ingress, unavailablePort);
+                    app = web.Build(0, directory, settings, startup, providers, peers, ingress, unavailablePort, webChat);
                     app.StartAsync().GetAwaiter().GetResult();
                 }
                 peers.RefreshTransportAsync(app.Lifetime.ApplicationStopping).GetAwaiter().GetResult();
@@ -172,6 +174,7 @@ internal static class Program
         }
         finally
         {
+            webChat.DisposeAsync().AsTask().GetAwaiter().GetResult();
             ingress?.DisposeAsync().AsTask().GetAwaiter().GetResult();
             peers.DisposeAsync().AsTask().GetAwaiter().GetResult();
             providers.DisposeAsync().AsTask().GetAwaiter().GetResult();

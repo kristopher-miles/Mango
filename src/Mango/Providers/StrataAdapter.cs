@@ -95,12 +95,14 @@ internal sealed class StrataAdapter(HttpClient http, ProviderEndpoint endpoint, 
         noClientTools.IntersectWith(models.Select(model => model.Configuration));
 
         ProviderInstance? running = null;
+        string[]? efforts = null;
         if (pending && instance is not null && models.FirstOrDefault(model => model.Id == activeModel) is { } active)
         {
             running = await ObserveAsync(active.NativeId, instance, cancellation);
             if (running is not null)
             {
                 var properties = await JsonAsync("/props", cancellation, optional: true);
+                efforts = ReportedEfforts(default, properties);
                 await RecordCapabilitiesAsync(active.Configuration, properties, cancellation);
             }
         }
@@ -111,6 +113,7 @@ internal sealed class StrataAdapter(HttpClient http, ProviderEndpoint endpoint, 
                 tools: !noClientTools.Contains(model.Configuration), managementId: model.Id,
                 installed: model.Present, supportsLoad: model.Present, supportsUnload: model.Present, format: "GGUF")
             with { Id = ProviderIdentity.Model(Endpoint.Id, model.Id), PreparedContext = model.Context,
+                ReasoningEfforts = model.Id == activeModel ? efforts : null,
                 DiscoveryInputs = DiscoveryInputs(model.Configuration),
                 PreparedConfiguration = model.Configuration }).ToArray(),
             CanLoad: true, CanUnload: true, CanStop: pending, MaxLoadedModels: 1);

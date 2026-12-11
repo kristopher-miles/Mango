@@ -60,6 +60,7 @@ internal sealed record ProviderModel(string Id, string NativeId, string Manageme
     ModelOrigin? Origin = null, string? SourceDevice = null, bool AmbiguousInstance = false,
     int? ReportedMediaTokensPerItem = null, int? PreparedContext = null, string? PreparedConfiguration = null)
 {
+    public string[]? ReasoningEfforts { get; init; }
     [JsonIgnore] public Mango.Resources.LoadPeak? NativeLoadPeak { get; init; }
     [JsonIgnore] public int? NativePeakContext { get; init; }
     [JsonIgnore] public string? LocalLoadPath { get; init; }
@@ -127,6 +128,9 @@ internal sealed class ProviderFailure(int status, string message, bool allocatio
 
 internal static class ProviderIdentity
 {
+    public static bool ValidEffort(string? value) => value is { Length: > 0 and <= 32 } &&
+        value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
+
     internal const int InternalInstanceLength = 70;
 
     public static bool IsInstanceUuid(string value) => Guid.TryParseExact(value, "N", out _) || Guid.TryParseExact(value, "D", out _);

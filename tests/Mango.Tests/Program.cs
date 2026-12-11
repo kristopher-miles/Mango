@@ -224,6 +224,7 @@ static async Task TestHostAsync(string directory)
             using var noModels = await http.GetFromJsonAsync<JsonDocument>(modelList);
             Check(noModels!.RootElement.GetProperty("data").GetArrayLength() == 0, "No inference aliases before provider setup");
 
+            await WebUiChecks.CheckChatHostAsync(http, url);
             var initial = await ReadSettingsAsync(http, endpoint);
             Check(initial.Role == LocalRole.Leech, "First run starts as leech");
             using var preferencePatch = await http.PatchAsJsonAsync(endpoint,

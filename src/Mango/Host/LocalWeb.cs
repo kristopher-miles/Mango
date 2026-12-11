@@ -19,7 +19,7 @@ internal sealed class LocalWeb
     public string BrowserUrl(string origin) => $"{origin}/#session={token}";
 
     public WebApplication Build(int port, string dataDirectory, SnapshotFile<LocalSettings> settings, LoginStartup startup,
-        ProviderCatalog providers, PeerNetwork peers, PublicIngress? ingress = null, int? unavailablePort = null)
+        ProviderCatalog providers, PeerNetwork peers, PublicIngress? ingress = null, int? unavailablePort = null, WebChatHost? webChat = null)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions
         {
@@ -53,6 +53,13 @@ internal sealed class LocalWeb
             headers["Referrer-Policy"] = "no-referrer";
             headers["X-Content-Type-Options"] = "nosniff";
             headers.CacheControl = "no-store";
+            if (webChat?.Origin is { } chatOrigin)
+                headers.ContentSecurityPolicy += $"; frame-src {chatOrigin}";
+            if (context.Request.Path.StartsWithSegments("/webchat"))
+            {
+                context.Response.StatusCode = 404;
+                return;
+            }
             var localApi = context.Request.Path.StartsWithSegments("/api/local");
             if (localApi)
             {
@@ -208,6 +215,7 @@ internal sealed class LocalWeb
         PeerRoutes.MapLocal(local, peers);
         peers.Administration?.Map(local.MapGroup("/admin"));
         ingress?.Map(local);
+        webChat?.Map(local);
         ProviderRoutes.Map(app, local, providers, peers);
         return app;
     }

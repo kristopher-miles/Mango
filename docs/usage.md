@@ -46,6 +46,14 @@ The fixed navigation opens **Overview**, **Serving**, **Activity**, **Requests**
 
 The sidebar always shows network administration state. **Unlock** opens password entry; **Lock** revokes this browser's administration token on the host. Administration expires after ten minutes and is kept only in memory. Local protection and existing provider credentials/process permissions remain local controls, independent of network administration. If the local browser session expires, open Mango again from its tray menu.
 
+## Webchat
+
+Open **Webchat** on the node, choose the hosting mode, then start the listener. Hosting defaults to **Off**. Both leeches and contributors can host. **Localhost** serves the browser on this computer. **Local network · HTTP** binds to the selected private IPv4 interface and sends requests and bearer keys in cleartext. **Local network · HTTPS** takes a PEM certificate and matching private key readable by the node. Use a certificate trusted by the client's browser with a matching IP or DNS name. The default Webchat port is 53783. The external-link button opens the standalone workspace at the listener address.
+
+Enter an inference key with the scopes for the operations you want to use. Each workspace reads the live model catalog. When deployments publish reasoning levels, the chat composer offers those levels. A pooled model offers the levels common to its chat deployments. Image sessions expose size, batch count, steps, guidance, seed and negative prompt. The provider validates the combination. Audio, transcription, decisions and embeddings use their respective Mango endpoints.
+
+The browser stores the key, sessions, submitted settings and attached input files for that origin. Switching browser profile, address, protocol or port can open a separate library. Download generated images and audio during the visit. After a reload, use the circular arrow on an input to restore its prompt, model, settings and attachments.
+
 ## Connect a local model server
 
 Open **Serving**, choose **Add provider**, select the profile for an existing LM Studio, Unsloth Studio, Unsloth run, or llama.cpp server, enter its address and bearer token, then choose **Connect provider**. Existing provider fields are immediately editable and update automatically. A blank token preserves the stored credential; enter a replacement or use **Clear saved token** explicitly. Choose **Generic endpoint** for a server that implements the generic provider contract and enter its origin explicitly. The other profiles use their loopback defaults when the address is blank. HTTP is available on loopback. An explicitly configured non-loopback provider uses HTTPS. Mango protects saved provider tokens with Windows DPAPI for the current user. [Generic provider guide and runnable fixture](generic-provider.md)

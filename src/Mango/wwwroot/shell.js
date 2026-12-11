@@ -3,6 +3,7 @@
 (() => {
   const pages = {
     overview: ["Overview", ""],
+    webchat: ["Webchat", ""],
     serving: ["Serving", "Configure a provider. Make its models ready."],
     "serving/aliases": ["Alias ratings", "Edit ratings for a shared model alias."],
     "serving/measurements": ["Measurements", "Observed benchmark results for the selected model."],

@@ -60,6 +60,19 @@ Mango admin --target 100.64.0.10 https check
 
 For an internet-facing hostname, point your HTTPS reverse proxy to the same upstream. Only routes for inference reach that upstream. Clients use a Mango inference key. Turn the upstream off with `https disable`. Use `https set --stdin` to supply `enabled`, `port`, `httpsOrigin`, and `trustedProxy` for a custom proxy configuration.
 
+## Webchat hosting
+
+Run `Mango admin webchat status` to see the listener origin, available network addresses and saved settings. On the owning node, `Mango admin webchat set --stdin` takes a JSON object with `expected` copied from the current settings and `settings` containing the new values. For a fresh installation, the following body enables localhost hosting.
+
+```json
+{
+  "expected": {"mode": "off", "port": 53783},
+  "settings": {"mode": "localhost", "port": 53783}
+}
+```
+
+The browser offers the same controls on the Webchat tab. [Hosting modes and browser storage](usage.md#webchat)
+
 ## Other commands
 
 Use `--stdin` or `--file PATH` to send JSON to a command. The CLI prints JSON results on stdout and errors on stderr. Sensitive input belongs in a private file or stdin. Commands use the same inputs and validation as their matching Mango web controls.

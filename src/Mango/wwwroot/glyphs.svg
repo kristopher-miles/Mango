@@ -45,4 +45,5 @@
 <symbol id="token-in" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
 <symbol id="token-out" viewBox="0 0 24 24"><path d="M12 15V3m-5 5 5-5 5 5M4 16v4h16v-4"/></symbol>
 <symbol id="requests" viewBox="0 0 24 24"><path d="M5 6h2m4 0h9M5 12h2m4 0h9M5 18h2m4 0h9"/></symbol>
+<symbol id="edit" viewBox="0 0 24 24"><path d="m15 5 4 4M4 20l4-1L20 7a2.8 2.8 0 0 0-4-4L4 15z"/></symbol>
 </svg>

@@ -82,6 +82,8 @@ Mango accepts the provider model identifier or a user-set alias from the client 
 
 The three media types use the same inventory and lifecycle operations. Leave **Fallback served context** blank for them. The provider enforces its image and audio capacity. Give each independently loadable operation its own model key, even when two operations share weights.
 
+Chat models can report supported reasoning settings in `capabilities.reasoning.allowed_options` or `reasoning_efforts`. Mango exposes their common values in the corresponding public model row.
+
 Only advertise features that work on the corresponding inference route. Set `capabilities.vision` or `has_vision_adapter` for inline image input, `capabilities.trained_for_tool_use` for client-executed function calls, and `capabilities.structured_output` for structured chat output. For chat benchmarks, include usage with `prompt_tokens` and `completion_tokens` when requested with `stream_options.include_usage`. [Chat completions](https://lmstudio.ai/docs/developer/openai-compat/chat-completions), [embeddings](https://lmstudio.ai/docs/developer/openai-compat/embeddings), [System One](https://lmstudio.ai/docs/developer/jev-compat/systemone)
 
 ## Run the reference endpoint

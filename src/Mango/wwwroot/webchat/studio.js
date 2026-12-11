@@ -1,0 +1,528 @@
+"use strict";
+
+const $ = selector => document.querySelector(selector);
+const modes = {
+  chat: ["Chat", "chat", "Message the model…", "Send"],
+  images: ["Image", "image", "Describe an image…", "Generate"],
+  speech: ["Audio", "speaker", "Text to speak…", "Synthesize"],
+  transcription: ["Transcribe", "mic", "Attach an audio recording", "Transcribe"],
+  systemone: ["Decision", "bolt", "Describe the state…", "Evaluate"],
+  embeddings: ["Embed", "embeddings", "Enter the text to embed…", "Embed"]
+};
+const endpoints = {chat:"chat/completions", images:"images/generations", speech:"audio/speech",
+  transcription:"audio/transcriptions", systemone:"systemone", embeddings:"embeddings"};
+const mediaHint = "Image and audio outputs expire between visits. Inputs are saved for regeneration.";
+const uid = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8,"0")).join("");
+const mediaMode = mode => mode === "images" || mode === "speech";
+const memory = new Map();
+let database, key = "", models = [], sessions = [], turns = [], current, files = [], inFlight, browsing = 0;
+let samples = [], catalogEpoch = 0, polling = false;
+
+function node(tag, text, className) {
+  const element = document.createElement(tag);
+  if (text != null) element.textContent = text;
+  if (className) element.className = className;
+  return element;
+}
+function glyph(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("class","glyph"); svg.setAttribute("aria-hidden","true");
+  const use = document.createElementNS(svg.namespaceURI,"use");
+  use.setAttribute("href","/glyphs.svg#" + name); svg.append(use); return svg;
+}
+function button(label, icon, action) {
+  const b = node("button", null, "icon"); b.type = "button"; b.title = label; b.setAttribute("aria-label", label);
+  b.append(glyph(icon)); b.onclick = action; return b;
+}
+function notice(message = "") { $("#feedback").textContent = message; }
+function storageError(error) { notice("Browser storage: " + error.message); }
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open("mango.webchat", 1);
+    req.onupgradeneeded = () => {
+      req.result.createObjectStore("sessions", {keyPath:"id"});
+      req.result.createObjectStore("turns", {keyPath:"id"}).createIndex("session","session");
+    };
+    req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
+  });
+}
+function readRows(table, session) {
+  return new Promise((resolve, reject) => {
+    const store = database.transaction(table).objectStore(table);
+    const req = session ? store.index("session").getAll(session) : store.getAll();
+    req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
+  });
+}
+function write(change) {
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction(["sessions","turns"],"readwrite");
+    tx.oncomplete = resolve; tx.onabort = () => reject(tx.error || new Error("Session changed in another tab."));
+    change(tx.objectStore("sessions"), tx.objectStore("turns"), tx);
+  });
+}
+function defaults(mode) {
+  return mode === "systemone" ? {questions:[{name:"answer", type:"noul", instructions:"", criteria:[]}]} :
+    mode === "images" ? {n:1} : mode === "speech" ? {response_format:"wav"} : {};
+}
+function draft(mode) {
+  return {id:uid(), mode, title:"New " + ({images:"image session",speech:"audio session",systemone:"decision",
+    embeddings:"embedding",transcription:"transcription",chat:"chat"}[mode]), model:"", settings:defaults(mode)};
+}
+function listModels() {
+  return models.filter(m => m.capabilities?.includes(current.mode));
+}
+function modelControls() {
+  const matching = listModels(), select = $("#model");
+  if (!current.model) current.model = matching[0]?.id || "";
+  select.replaceChildren(...matching.map(m => new Option(m.id,m.id)));
+  if (!matching.some(m => m.id === current.model))
+    select.add(new Option(current.model ? current.model + " · unavailable" : key ? "No available model" : "Add an API key", current.model));
+  select.value = current.model;
+  const efforts = matching.find(m => m.id === current.model)?.reasoning_efforts || [];
+  const effort = $("#effort");
+  effort.replaceChildren(new Option("Default effort",""), ...efforts.map(value => new Option(value,value)));
+  effort.value = efforts.includes(current.settings.reasoning_effort) ? current.settings.reasoning_effort : "";
+  effort.hidden = current.mode !== "chat" || !efforts.length;
+  $("#send").formNoValidate = !key;
+  $("#send").disabled = !!inFlight || !database || (!!key && !matching.some(m => m.id === current.model));
+  $("#send").textContent = key ? modes[current.mode][3] + " ↗" : "Add API key";
+}
+function rail() {
+  $("#sessions").replaceChildren(...sessions.sort((a,b) => b.at-a.at).map(s => {
+    const b = button(s.title,modes[s.mode][1],() => choose(s));
+    b.className = "entry"; b.append(node("span",s.title));
+    b.setAttribute("aria-current",String(current.id === s.id));
+    if (mediaMode(s.mode)) {
+      const hint = node("small","◷","hint"); hint.title = mediaHint; hint.tabIndex = 0;
+      hint.setAttribute("aria-label", mediaHint); b.append(hint);
+    }
+    return b;
+  }));
+}
+function navigation() {
+  $(".modes").replaceChildren(...Object.entries(modes)
+    .filter(([mode]) => mode !== "transcription" || current.mode === mode || models.some(m => m.capabilities?.includes(mode)))
+    .map(([mode,[label,icon]]) => {
+      const b = button(label,icon,() => { if (current.mode !== mode) choose(sessions.find(s => s.mode === mode) || draft(mode)); });
+      b.className = ""; b.dataset.mode = mode; b.append(node("span",label));
+      b.setAttribute("aria-pressed",String(current.mode === mode)); return b;
+    }));
+}
+async function choose(session) {
+  const epoch = ++browsing;
+  current = {...session, settings:structuredClone(session.settings)};
+  document.body.dataset.mode = current.mode;
+  files = []; turns = []; $("#prompt").value = ""; $("#prompt").placeholder = modes[current.mode][2];
+  $("#prompt").hidden = current.mode === "transcription";
+  $("#attach").hidden = !["chat","systemone","transcription","embeddings"].includes(current.mode);
+  $("#upload").multiple = current.mode !== "transcription"; $("#upload").accept = current.mode === "transcription" ? "audio/*" : "";
+  $("#library").classList.remove("open"); notice();
+  $("#title").textContent = current.title; $("#stamp").replaceChildren(glyph(modes[current.mode][1]),modes[current.mode][0]);
+  $("#remove").hidden = $("#rename").hidden = !session.at;
+  $("#adjust").hidden = current.mode === "embeddings" || current.mode === "chat";
+  $("#options").hidden = $("#adjust").hidden; $("#adjust").setAttribute("aria-expanded",String(!$("#options").hidden));
+  renderOptions(); modelControls(); rail(); navigation(); drawFiles(); drawTurns();
+  if (session.at) {
+    try {
+      const rows = await readRows("turns",session.id);
+      if (epoch !== browsing) return;
+      turns = rows.sort((a,b) => a.at-b.at); drawTurns(); bottom();
+    } catch (error) { storageError(error); }
+  }
+}
+function bottom() { $("#scroll").scrollTop = $("#scroll").scrollHeight; }
+function renderOptions() {
+  const options = $("#options"), s = current.settings; options.replaceChildren();
+  function field(label, name, type, constraints = {}, owner = s, parent = options) {
+    const wrapper = node("label",label), input = node(Array.isArray(type) ? "select" : "input");
+    if (Array.isArray(type)) input.replaceChildren(...type.map(([value,text]) => new Option(text,value)));
+    else input.type = type;
+    Object.assign(input,constraints); input.name = name; input.value = owner[name] ?? "";
+    input.oninput = () => { owner[name] = input.type === "number" && input.value !== "" ? input.valueAsNumber : input.value; };
+    wrapper.append(input); parent.append(wrapper); return input;
+  }
+  if (current.mode === "images") {
+    field("Negative prompt","negative_prompt","text").parentElement.className = "wide";
+    field("Size","size","text",{placeholder:"Auto",title:"Width × height, for example 512x512",pattern:"(?:auto|[0-9]+x[0-9]+)"});
+    field("Outputs","n","number",{min:1,max:8});
+    field("Steps","steps","number",{min:1,placeholder:"Auto"});
+    field("Guidance","guidance","number",{min:0,step:"any",placeholder:"Auto"});
+    field("Seed","seed","number",{step:1,placeholder:"Random"});
+  } else if (current.mode === "speech") {
+    field("Voice","voice","text",{placeholder:"Default"});
+    field("Speed","speed","number",{min:0.01,step:"any",placeholder:"1.0"});
+    field("Format","response_format",[["wav","WAV"],["mp3","MP3"],["opus","Opus"],["flac","FLAC"],["aac","AAC"]]);
+  } else if (current.mode === "transcription") {
+    field("Language","language","text",{placeholder:"Auto"});
+  } else if (current.mode === "systemone") {
+    for (const [i,q] of s.questions.entries()) {
+      const row = node("div",null,"question-row"); options.append(row);
+      field("Name","name","text",{required:true},q,row);
+      field("Type","type",[["noul","Probability"],["choice","Choice"],["score","Score"]],{},q,row).onchange = renderOptions;
+      field("Question","instructions","text",{required:true},q,row);
+      if (q.type !== "noul") {
+        const criteria = node("div",null,"criteria");
+        if (!q.criteria.length) q.criteria = [{name:"a",text:""},{name:"b",text:""}];
+        for (const [j,criterion] of q.criteria.entries()) {
+          const option = node("div",null,"criterion");
+          if (q.type === "choice") field("Option ID","name","text",{required:true},criterion,option);
+          field(q.type === "score" ? "Level "+j : "Criterion","text","text",{required:true},criterion,option);
+          if (q.criteria.length > 2) option.append(button("Remove criterion","close",() => { q.criteria.splice(j,1); renderOptions(); }));
+          criteria.append(option);
+        }
+        criteria.append(button("Add criterion","add",() => { q.criteria.push({name:"option"+(q.criteria.length+1),text:""}); renderOptions(); }));
+        row.append(criteria);
+      }
+      if (s.questions.length > 1) row.append(button("Remove question","close",() => { s.questions.splice(i,1); renderOptions(); }));
+    }
+    options.append(button("Add question","add",() => {
+      s.questions.push({name:"question"+(s.questions.length+1),type:"noul",instructions:"",criteria:[]}); renderOptions();
+    }));
+  }
+}
+function drawFiles() {
+  $("#files").replaceChildren(...files.map((f,i) => {
+    const b = node("button",f.name+" ×","fact"); b.type = "button"; b.title = "Remove " + f.name;
+    b.onclick = () => { files.splice(i,1); drawFiles(); }; return b;
+  }));
+}
+function percent(value) { return value.toLocaleString(undefined,{style:"percent",maximumFractionDigits:1}); }
+function meter(value,label) {
+  const bar = node("meter"); bar.min = 0; bar.max = 1; bar.value = value;
+  bar.setAttribute("aria-label",label); bar.title = String(value); return bar;
+}
+function drawTurns() {
+  $("#turns").replaceChildren(...turns.map(t => {
+    const article = node("article",null,"turn"), user = node("div",null,"turn-head");
+    user.append(node("span","You","speaker"),button("Reuse input","refresh",() => {
+      current.model = t.model; current.settings = structuredClone(t.settings); files = [...t.files];
+      $("#prompt").value = t.prompt; modelControls(); renderOptions(); drawFiles(); $("#prompt").focus();
+    }));
+    article.append(user,node("p",t.prompt));
+    const facts = node("div",null,"facts");
+    const tags = [...t.files.map(f => f.name),...Object.entries(t.settings)
+      .filter(([k,v]) => v !== "" && k !== "questions").map(([k,v]) => k.replaceAll("_"," ")+" · "+v)];
+    facts.append(...tags.map(tag => node("span",tag,"fact"))); article.append(facts);
+    const result = node("div",null,"result"), live = memory.get(t.id);
+    result.append(node("span",t.model,"speaker"));
+    if (t.error) { if (t.output) result.append(node("p",t.output)); result.append(node("p",t.error)); }
+    else if (t.mode === "systemone" && t.output) {
+      for (const [name,answer] of Object.entries(t.output)) {
+        const row = node("div",null,"answer"), question = t.settings.questions.find(q => q.name === name);
+        const probability = answer?.noul ?? (typeof answer === "number" && question?.type === "noul" ? answer : null);
+        const value = probability != null ? percent(probability) : answer?.choice ?? answer?.score?.toLocaleString(undefined,{maximumFractionDigits:2}) ??
+          (typeof answer === "object" ? JSON.stringify(answer) : String(answer));
+        row.append(node("span",question?.instructions || name),node("strong",value));
+        result.append(row);
+        if (typeof probability === "number") result.append(meter(probability,question?.instructions || name));
+        if (answer?.probabilities) {
+          const detail = node("details"); detail.append(node("summary","Distribution"));
+          for (const [option,p] of Object.entries(answer.probabilities)) {
+            const label = answer.legend?.[option] ?? option;
+            detail.append(node("span",label+" · "+percent(p)),meter(p,label));
+          }
+          result.append(detail);
+        }
+      }
+    } else if (t.mode === "embeddings" && t.output) {
+      for (const vector of t.output) {
+        const details = node("details"); details.append(node("summary",vector.length+" dimensions"),node("p",JSON.stringify(vector))); result.append(details);
+      }
+    } else if (live?.urls) {
+      const gallery = node("div",null,"gallery");
+      for (const [i,url] of live.urls.entries()) {
+        const item = node("div"), media = node(t.mode === "images" ? "img" : "audio"); media.src = url;
+        if (t.mode === "images") media.alt = t.prompt + " · " + (i+1); else { media.controls = true; media.preload = "metadata"; }
+        const link = node("a"); link.href = url; link.download = "mango-" + (i+1) + "." + live.ext; link.title = "Download output";
+        link.setAttribute("aria-label",link.title); link.append(glyph("download")); item.append(media,link); gallery.append(item);
+      }
+      result.append(gallery);
+    } else if (typeof t.output === "string" && t.output) result.append(node("p",t.output));
+    else if (t.complete && mediaMode(t.mode)) result.append(node("p","Output expired"));
+    else result.append(node("p",inFlight?.turn === t.id ? "Generating…" : "Interrupted · input saved."));
+    article.append(result); return article;
+  }));
+}
+const dataUrl = blob => new Promise((resolve,reject) => {
+  const reader = new FileReader(); reader.onload = () => resolve(reader.result);
+  reader.onerror = () => reject(reader.error); reader.readAsDataURL(blob);
+});
+function isText(f) { return f.type.startsWith("text/") || /\.(txt|md|csv|tsv|jsonl?|toml|xml|ya?ml|log|js|ts|py|cs|html|css|c|cpp|rs|sh|ps1)$/i.test(f.name); }
+async function chatContent(t) {
+  if (!t.files.length) return t.prompt;
+  const parts = t.prompt ? [{type:"text", text:t.prompt}] : [];
+  for (const f of t.files) {
+    if (isText(f)) { parts.push({type:"text",text:f.name+"\n"+await f.text()}); continue; }
+    const url = await dataUrl(f);
+    if (f.type.startsWith("image/")) parts.push({type:"image_url",image_url:{url}});
+    else if (f.type.startsWith("video/")) parts.push({type:"video_url",video_url:{url}});
+    else if (f.type.startsWith("audio/")) parts.push({type:"input_audio",input_audio:{data:url.split(",")[1],format:f.name.split(".").pop().toLowerCase()}});
+    else parts.push({type:"file",file:{filename:f.name,file_data:url}});
+  }
+  return parts;
+}
+async function bodyFor(t, history) {
+  const s = Object.fromEntries(Object.entries(t.settings).filter(([,v]) => v !== "" && v != null));
+  const body = {model:t.model};
+  if (t.mode === "chat") {
+    const messages = [];
+    for (const previous of [...history.filter(turn => turn.complete && turn.output),t]) {
+      messages.push({role:"user",content:await chatContent(previous)});
+      if (previous !== t) messages.push({role:"assistant",content:previous.output});
+    }
+    return {...body,...s,messages,stream:true};
+  }
+  if (t.mode === "images") return {...body,...s,prompt:t.prompt,response_format:"b64_json"};
+  if (t.mode === "speech") return {...body,...s,input:t.prompt};
+  if (t.mode === "transcription") {
+    if (!t.files[0]) throw new Error("Attach an audio file.");
+    const form = new FormData(); form.set("file",t.files[0]); form.set("model",t.model);
+    if (s.language) form.set("language",s.language); return form;
+  }
+  const texts = [];
+  for (const f of t.files.filter(isText)) texts.push(await f.text());
+  if (t.mode === "embeddings") {
+    if (texts.length !== t.files.length) throw new Error("Embeddings accept text files.");
+    return {...body,input:[t.prompt,...texts].filter(Boolean)};
+  }
+  const questions = Object.create(null);
+  for (const q of s.questions) {
+    const name = q.name.trim();
+    if (!name || Object.hasOwn(questions,name) || !q.instructions.trim()) throw new Error("Each question needs a unique name and instructions.");
+    questions[name] = {type:q.type,instructions:q.instructions};
+    if (q.type !== "noul") {
+      if (q.criteria.length < 2 || q.criteria.some(item => !item.text.trim()))
+        throw new Error("Enter at least two criteria.");
+      if (q.type === "choice" && (q.criteria.some(item => !item.name.trim()) ||
+          new Set(q.criteria.map(item => item.name.trim())).size !== q.criteria.length))
+        throw new Error("Give each choice a unique ID.");
+      questions[name].criteria = q.type === "score" ? q.criteria.map(item => item.text) :
+        Object.fromEntries(q.criteria.map(item => [item.name.trim(),item.text]));
+    }
+  }
+  const media = [];
+  for (const f of t.files.filter(f => !isText(f))) {
+    if (!/^(image|audio)\//.test(f.type)) throw new Error("Decisions accept text, image and audio files.");
+    media.push(await dataUrl(f));
+  }
+  return {...body,state:[t.prompt,...texts].filter(Boolean).join("\n"),questions,...(media.length ? {files:media} : {})};
+}
+async function apiFetch(path, options = {}, credential = key) {
+  const response = await fetch("/v1/"+path,{...options,headers:{Authorization:"Bearer "+credential,...options.headers},
+    credentials:"omit",redirect:"error",cache:"no-store"});
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    throw new Error(data.error?.message || "Mango returned HTTP "+response.status);
+  }
+  return response;
+}
+async function streamChat(response, t) {
+  if (!response.headers.get("content-type")?.includes("text/event-stream")) {
+    const json = await response.json(); t.output = json.choices?.[0]?.message?.content;
+    if (!t.output) throw new Error("The model returned no message."); return;
+  }
+  const reader = response.body.getReader(), decoder = new TextDecoder();
+  let pending = "", finished = false, lastPaint = 0;
+  t.output = "";
+  function line(value) {
+    if (!value.startsWith("data:")) return;
+    const data = value.slice(5).trim(); if (data === "[DONE]") { finished = true; return; }
+    if (!data) return;
+    const json = JSON.parse(data); if (json.error) throw new Error(json.error.message || "Generation failed.");
+    const choice = json.choices?.[0];
+    if (typeof choice?.delta?.content === "string") t.output += choice.delta.content;
+  }
+  try {
+    while (!finished) {
+      const chunk = await reader.read(); pending += decoder.decode(chunk.value,{stream:!chunk.done});
+      const lines = pending.split("\n"); pending = lines.pop();
+      for (const value of lines) line(value);
+      if (chunk.done) { line(pending); break; }
+      if (current.id === t.session && Date.now()-lastPaint > 100) {
+        const scroller = $("#scroll"), follow = scroller.scrollHeight-scroller.clientHeight-scroller.scrollTop < 100;
+        drawTurns(); if (follow) bottom(); lastPaint = Date.now();
+      }
+    }
+  } finally { await reader.cancel().catch(() => {}); }
+  if (!finished || !t.output) throw new Error(finished ? "The model returned no message." : "The stream ended early.");
+}
+async function receive(response,t) {
+  if (t.mode === "chat") return streamChat(response,t);
+  if (t.mode === "speech") {
+    const blob = await response.blob();
+    if (!blob.size || !blob.type.startsWith("audio/") && blob.type !== "application/octet-stream") throw new Error("Expected an audio result.");
+    memory.set(t.id,{urls:[URL.createObjectURL(blob)],ext:t.settings.response_format}); return;
+  }
+  const data = await response.json();
+  if (t.mode === "images") {
+    if (!data.data?.length) throw new Error("The model returned no images.");
+    const blobs = data.data.map(item => {
+      if (!item.b64_json) throw new Error("Expected inline image data.");
+      const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(item.b64_json) : Uint8Array.from(atob(item.b64_json),c => c.charCodeAt(0));
+      const type = bytes[0] === 255 ? "image/jpeg" : bytes[0] === 82 ? "image/webp" : "image/png";
+      return new Blob([bytes],{type});
+    });
+    memory.set(t.id,{urls:blobs.map(b => URL.createObjectURL(b)),ext:blobs[0].type.split("/")[1]}); return;
+  }
+  t.output = t.mode === "systemone" ? data.answers : t.mode === "embeddings" ? data.data?.map(row => row.embedding) : data.text;
+  if (t.output == null) throw new Error("The response is missing its result.");
+}
+async function submit(event) {
+  event.preventDefault();
+  if (!key) return openKey();
+  if (inFlight) return;
+  const prompt = $("#prompt").value.trim();
+  if (!prompt && !files.length) { notice("Enter an input or attach a file."); return; }
+  const isNew = !current.at;
+  const s = {...current,at:Date.now(),settings:structuredClone(current.settings)};
+  if (!current.at) s.title = (prompt || files[0].name).split("\n")[0].slice(0,72);
+  if (s.mode === "chat" && !$("#effort").value) delete s.settings.reasoning_effort;
+  const t = {id:uid(),session:s.id,at:s.at,mode:s.mode,model:s.model,prompt,files:[...files],settings:s.settings};
+  const controller = new AbortController();
+  inFlight = {turn:t.id,controller}; $("#cancel").hidden = false; modelControls(); notice();
+  let saved = false;
+  try {
+    const body = await bodyFor(t,turns);
+    await write((ss,ts,tx) => {
+      function save() { ss.put(s); ts.add(t); }
+      if (isNew) save(); else { const req = ss.get(s.id); req.onsuccess = () => req.result ? save() : tx.abort(); }
+    });
+    saved = true; sessions = [s,...sessions.filter(item => item.id !== s.id)];
+    if (current.id === s.id) {
+      current = {...s,settings:structuredClone(s.settings)}; $("#title").textContent = s.title; $("#remove").hidden = $("#rename").hidden = false;
+      files = []; $("#prompt").value = ""; renderOptions(); drawFiles(); turns.push(t); rail(); drawTurns(); bottom();
+    }
+    const multipart = body instanceof FormData;
+    const response = await apiFetch(endpoints[t.mode], {method:"POST",headers:multipart ? {} : {"Content-Type":"application/json"},
+      body:multipart ? body : JSON.stringify(body),signal:controller.signal});
+    await receive(response,t); t.complete = true;
+  } catch (error) {
+    t.error = controller.signal.aborted ? "Generation stopped." : error.message;
+    notice(t.error);
+  } finally {
+    if (saved) {
+      try { await write((ss,ts) => { const read = ss.get(s.id); read.onsuccess = () => { if (read.result) ts.put(t); }; }); }
+      catch (error) { storageError(error); }
+    }
+    inFlight = null; $("#cancel").hidden = true; modelControls();
+    if (current.id === s.id) {
+      turns = turns.map(row => row.id === t.id ? t : row); drawTurns();
+      if (t.complete && mediaMode(t.mode)) {
+        const gallery = $("#turns").lastElementChild?.querySelector(".gallery");
+        if (gallery) {
+          await Promise.allSettled([...gallery.querySelectorAll("img")].map(img => img.decode()));
+          if (current.id === s.id) gallery.scrollIntoView({block:"nearest"});
+        }
+      }
+    }
+  }
+}
+async function refresh() {
+  const epoch = ++catalogEpoch;
+  if (!key) { models = []; modelControls(); navigation(); return; }
+  try {
+    const data = await (await apiFetch("models")).json();
+    if (epoch !== catalogEpoch) return;
+    models = data.data; modelControls(); navigation();
+  } catch (error) { if (epoch === catalogEpoch) { models = []; modelControls(); notice(error.message); } }
+}
+async function poll() {
+  if (polling || !key || document.hidden || !onScreen) return;
+  polling = true; const credential = key;
+  try {
+    await refresh();
+    const data = await (await apiFetch("network/capacity",{},credential)).json();
+    if (credential !== key) return;
+    const measured = data.generationTokensPerSecond;
+    const rate = measured ?? (data.outputTokensLast10Minutes == null ? null : data.outputTokensLast10Minutes/data.windowSeconds);
+    const queue = data.waiting;
+    if (Number.isFinite(queue)) samples = [...samples.slice(-15),queue];
+    const peak = Math.max(1,...samples);
+    $("#pulse polyline").setAttribute("points",samples.map((n,i) => (i*42/Math.max(1,samples.length-1))+","+(17-n*14/peak)).join(" "));
+    $("#pulse span").textContent = (queue ?? "—")+" queued · "+(rate == null ? "—" : rate.toFixed(1))+" tok/s";
+    $("#pulse").title = "Network queue · "+(measured == null ? "average output tokens/s over 10 minutes" : "latest observed generation speed in tokens/s")+(data.missing?.length ? " · partial network coverage" : "");
+  } catch { if (credential === key) { $("#pulse span").textContent = "Network unavailable"; $("#pulse polyline").setAttribute("points",""); } }
+  finally { polling = false; }
+}
+function editSessionDialog(session, rename) {
+  const dialog = $("#session-dialog"), input = $("#session-name");
+  $("#session-action-title").textContent = rename ? "Rename session" : "Delete “"+session.title+"”?";
+  $("#session-apply").textContent = rename ? "Rename" : "Delete";
+  $("#session-name-label").hidden = input.disabled = !rename;
+  input.value = session.title; dialog.returnValue = "";
+  const closed = new Promise(resolve => dialog.addEventListener("close",() =>
+    resolve(dialog.returnValue === "apply" ? (rename ? input.value.trim() : true) : null),{once:true}));
+  dialog.showModal();
+  if (rename) { input.focus(); input.select(); }
+  return closed;
+}
+function openKey() { $("#credential").value = key; $("#key-dialog").showModal(); $("#credential").focus(); }
+let onScreen = true;
+async function boot() {
+  current = draft("chat");
+  const cancel = button("Stop generation","close",() => inFlight?.controller.abort()); cancel.id = "cancel"; cancel.hidden = true;
+  $("#send").before(cancel);
+  $("#attach").replaceChildren(glyph("add")); $("#adjust").replaceChildren(glyph("system")); $("#remove").replaceChildren(glyph("close")); $("#rename").replaceChildren(glyph("edit"));
+  $("#api-key").onclick = openKey; $("#dismiss").onclick = () => $("#key-dialog").close();
+  $("#key-dialog form").onsubmit = async event => {
+    event.preventDefault();
+    try {
+      const next = $("#credential").value.trim();
+      if (next) localStorage.setItem("mango.webchat.key",next); else localStorage.removeItem("mango.webchat.key");
+      key = next; catalogEpoch++; models = []; samples = []; $("#pulse span").textContent = "—"; $("#pulse polyline").setAttribute("points","");
+      $("#credential").value = ""; $("#key-dialog").close(); notice(); await refresh(); await poll();
+    } catch (error) { storageError(error); }
+  };
+  $("#attach").onclick = () => $("#upload").click();
+  $("#upload").onchange = e => { files = current.mode === "transcription" ? [...e.target.files] : [...files,...e.target.files]; e.target.value = ""; drawFiles(); };
+  $("#new").onclick = () => choose(draft(current.mode));
+  $("#rename").onclick = async () => {
+    if (inFlight) return;
+    const s = current, title = await editSessionDialog(s,true);
+    if (!title || title === s.title) return;
+    try {
+      await write((ss,ts,tx) => {
+        const req = ss.get(s.id);
+        req.onsuccess = () => { if (req.result) ss.put({...req.result,title}); else tx.abort(); };
+      });
+      s.title = title; const stored = sessions.find(row => row.id === s.id); if (stored) stored.title = title;
+      if (current.id === s.id) $("#title").textContent = title;
+      rail();
+    } catch (error) { storageError(error); }
+  };
+  $("#remove").onclick = async () => {
+    const s = current;
+    if (!s.at || inFlight || !await editSessionDialog(s,false)) return;
+    try {
+      await write((ss,ts) => {
+        ss.delete(s.id); const req = ts.index("session").openCursor(s.id);
+        req.onsuccess = () => { const cursor = req.result; if (cursor) { cursor.delete(); cursor.continue(); } };
+      });
+      for (const t of turns) { memory.get(t.id)?.urls.forEach(url => URL.revokeObjectURL(url)); memory.delete(t.id); }
+      sessions = sessions.filter(item => item.id !== s.id); await choose(sessions[0] || draft(s.mode));
+    } catch (error) { storageError(error); }
+  };
+  window.addEventListener("storage", event => {
+    if (event.key === "mango.webchat.key" || event.key === null) {
+      key = localStorage.getItem("mango.webchat.key") || ""; models = []; samples = [];
+      $("#pulse span").textContent = "—"; $("#pulse polyline").setAttribute("points",""); refresh();
+    }
+  });
+  $("#model").onchange = () => { current.model = $("#model").value; delete current.settings.reasoning_effort; modelControls(); };
+  $("#effort").onchange = () => { current.settings.reasoning_effort = $("#effort").value; };
+  $("#adjust").onclick = () => { $("#options").hidden = !$("#options").hidden; $("#adjust").setAttribute("aria-expanded",String(!$("#options").hidden)); };
+  $("#menu").onclick = () => $("#library").classList.toggle("open");
+  document.addEventListener("pointerdown", e => { if (!e.target.closest("#library,#menu")) $("#library").classList.remove("open"); });
+  document.addEventListener("keydown",e => { if (e.key === "Escape") $("#library").classList.remove("open"); });
+  $(".composer").onsubmit = submit;
+  $("#prompt").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!$("#send").disabled) $(".composer").requestSubmit(); } };
+  try {
+    key = localStorage.getItem("mango.webchat.key") || "";
+    database = await openDb(); sessions = await readRows("sessions");
+    await choose(sessions.sort((a,b) => b.at-a.at)[0] || current);
+  } catch (error) { await choose(current); storageError(error); }
+  new IntersectionObserver(entries => { onScreen = entries[0].isIntersecting; if (onScreen) poll(); }).observe(document.body);
+  document.addEventListener("visibilitychange",() => { if (!document.hidden) poll(); }); setInterval(poll,30000);
+}
+if (typeof module !== "undefined" && module.exports) module.exports = {bodyFor, defaults};
+else boot();

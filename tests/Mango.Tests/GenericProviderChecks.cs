@@ -46,6 +46,7 @@ internal static class GenericProviderChecks
             "managed endpoint advertises one slot and HTTP lifecycle");
         var first = providers.View.Models.Single(model => model.Model.NativeId == "sample-a");
         var second = providers.View.Models.Single(model => model.Model.NativeId == "sample-b");
+        Check(first.Model.ReasoningEfforts is ["high", "low"], "provider-reported reasoning levels survive discovery");
         Check(first.Alias is null && second.Alias is null, "provider IDs are not user aliases");
         Check(first.Instance is null && second.Instance is null && !first.Model.StructuredOutput, "unloaded catalog and capabilities");
         await providers.EditAsync(new(first.Id, first.Alias, null, 2048, null, null, null, first.Options.Revision), default);
@@ -131,7 +132,8 @@ internal static class GenericProviderChecks
                     max_loaded_models = 1,
                     models = keys.Select(key => new
                     {
-                        key, type = "llm", max_context_length = 8192, size_bytes = 1048576,
+                        key, type = "llm", capabilities = new { reasoning = new { allowed_options = new[] { "low", "high" } } },
+                        max_context_length = 8192, size_bytes = 1048576,
                         loaded_instances = loaded is { } current && current.Key == key
                             ? new[] { new { id = current.Id, busy, config = new { context_length = current.Context, parallel = 1 } } }
                             : []
