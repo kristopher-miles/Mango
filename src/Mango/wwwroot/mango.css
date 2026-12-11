@@ -523,7 +523,7 @@ button[aria-pressed=true].quiet,.inventory-row[aria-pressed=true]{color:var(--gr
 .monitor-timeline>header{background:linear-gradient(95deg,var(--green-soft),var(--bar) 65%)}
 .monitor-panel header :is(h2,label),.monitor-split-head h2,.monitor-tile h3{margin:0;min-width:0}
 .monitor-panel h2,.monitor-split-head h2{font-size:17px;line-height:1.4}
-.monitor-panel>header label,.monitor-device label{max-width:100%}
+.monitor-panel>header label{max-width:100%}
 #activity-trends,#activity-resources,#activity-memory{padding:0 14px}
 .monitor-chart{padding:10px 0 7px;min-width:0}
 .monitor-chart+.monitor-chart{border-top:1px solid var(--line)}
@@ -546,7 +546,7 @@ button[aria-pressed=true].quiet,.inventory-row[aria-pressed=true]{color:var(--gr
 .monitor-preview strong{font-size:12px;overflow-wrap:anywhere}.monitor-preview span{color:var(--muted);font-size:10px;font-weight:400}.monitor-preview b{margin:auto 0 0;font-size:25px;line-height:1.1;font-weight:600}
 .monitor-preview .preview-route{font-size:11px;color:var(--muted);overflow-wrap:anywhere;margin-top:3px}
 .monitor-preview .monitor-plot{cursor:pointer}
-.monitor-device{margin:0 14px;padding:9px 0 0;border-top:1px solid var(--line)}
+#activity-memory .monitor-chart{border-top:1px solid var(--line);overflow-wrap:anywhere}
 #activity-memory .monitor-note{padding:0 0 9px}
 .monitor-paths,.monitor-models{padding:0 13px;max-height:228px;overflow:auto;scrollbar-gutter:stable}
 .monitor-route{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 8px;align-items:baseline;padding:7px 0;border-bottom:1px solid var(--line)}

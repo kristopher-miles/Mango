@@ -193,7 +193,7 @@
       button.append(element("strong", node.name || node.id),
         element("span", node.role === "leech" ? "Leech" : node.accepting ? "Accepting" : "Paused"),
         element("small", direction, "preview-route"), element("b", valueText(lastValue(series[i]))));
-      button.addEventListener("click",()=>{ ui("scope").value=node.id; ui("resource-node").value=node.id; render(); });
+      button.addEventListener("click",()=>{ ui("scope").value=node.id; render(); });
       return button;
     });
     grid.replaceChildren(...buttons);
@@ -203,25 +203,27 @@
     if (!buttons.length) grid.append(element("p","No nodes reported.","monitor-note"));
   }
 
-  function renderResources(nodes) {
+  function renderResources(nodeChoices, scope) {
     const select = ui("resource-node");
-    options(select,[...nodes.map(n=>[n.id,n.name||n.id]),...latest.missing.map(n=>[n.id,(n.name||n.id)+" · missing"])],nodes[0]?.id||latest.missing[0]?.id||"");
+    const choices = scope ? nodeChoices.filter(([id]) => id === scope) : nodeChoices;
+    options(select, choices, choices[0]?.[0] || "");
+    select.disabled = !!scope;
     const id=select.value;
-    const body = ui("resources"), memory = ui("memory"), devices = ui("device");
+    const body = ui("resources"), memory = ui("memory");
     body.replaceChildren(); memory.replaceChildren();
-    if (!id) { devices.disabled=true; options(devices,[],""); return; }
+    if (!id) return;
     chart(body,{title:"Host utilization",unit:"%",keys:["cpu","gpu","ram"]},id,{max:100});
     const gpus = new Map();
     for (const frame of history.frames) for (const [key,gpu] of frame.nodes.get(id)?.devices || []) gpus.set(key,gpu);
-    const entries = [...gpus].map(([id,gpu]) => {
-      const duplicate = [...gpus.values()].filter(g=>g.name===gpu.name).length>1;
-      return [id,(gpu.name||"GPU") + (duplicate ? " · "+id : "")];
-    });
-    options(devices,entries,entries[0]?.[0]||""); devices.disabled = !entries.length;
-    if (!entries.length) {memory.append(element("p","No identified GPU reading from this node.","monitor-note"));return;}
-    const gpu = gpus.get(devices.value);
-    chart(memory,{title:"Device memory",unit:"GiB",keys:["used","headroom"]},id,{device:devices.value,max:gpu?.total>0 ? gpu.total / 2**30 : undefined});
-    if (gpu?.total>0) memory.append(element("p",number.format(gpu.total/2**30)+" GiB on this device · headroom after reserves","monitor-note"));
+    if (!gpus.size) memory.append(element("p","No identified GPU reading from this node.","monitor-note"));
+    for (const [device, gpu] of gpus) {
+      const name = gpu.name || "GPU";
+      const duplicate = [...gpus.values()].some(other => other !== gpu && (other.name || "GPU") === name);
+      const title = name + (duplicate ? " · " + device : "") + " VRAM";
+      const total = gpu.total > 0 ? gpu.total / 2**30 : undefined;
+      chart(memory, { title, unit: "GiB", keys: ["used", "headroom"] }, id, { device, max: total });
+      if (total) memory.append(element("p",number.format(total)+" GiB on this device · headroom after reserves","monitor-note"));
+    }
   }
 
   function requestRows(nodes) {
@@ -292,18 +294,21 @@
     domain();renderHeader();
     const nodes=sortedNodes(), rows=requestRows(nodes);
     if(layout==="split"){splitTiles(nodes,rows);return;}
-    const scope=ui("scope");
-    options(scope,[["","Whole network"],...nodes.map(n=>[n.id,n.name||n.id]),...latest.missing.map(n=>[n.id,(n.name||n.id)+" · missing"])],"");
+    const scopeSelect = ui("scope");
+    const nodeChoices = [...nodes.map(n=>[n.id,n.name||n.id]),...latest.missing.map(n=>[n.id,(n.name||n.id)+" · missing"])];
+    options(scopeSelect, [["","Whole network"], ...nodeChoices], "");
+    const scope = scopeSelect.value;
     const trends=ui("trends"); trends.replaceChildren();
-    charts.forEach(def=>chart(trends,def,scope.value||null));
+    charts.forEach(def=>chart(trends,def,scope||null));
     const foot = windowFrames.length===1 ? "First observation. Rates need two consecutive reports." :
       windowFrames.length+" observations · "+axisTime.format(windowFrames[0].at)+"–"+axisTime.format(end);
     setText(ui("sample-note"),foot+" · Token rates use completed requests. Dotted traces show partial totals.");
-    renderResources(nodes); compareCards(nodes,rows); renderPaths(nodes,scope.value,rows);
+    renderResources(nodeChoices, scope);
+    compareCards(scope ? nodes.filter(n => n.id === scope) : nodes, rows);
+    renderPaths(nodes, scope, rows);
   }
-  function choice(id,handler=render){ui(id).addEventListener("change",handler);}
-  choice("scope",()=>{if(ui("scope").value)ui("resource-node").value=ui("scope").value;render();});
-  for(const id of ["resource-node","device","window","compare-metric"])choice(id);
+  for (const id of ["scope", "resource-node", "window", "compare-metric"])
+    ui(id).addEventListener("change", render);
   ui("cursor").addEventListener("input",()=>{held=windowFrames[Number(ui("cursor").value)].at;render();});
   ui("live").addEventListener("click",()=>{held=null;render();});
   const layoutButtons=document.querySelectorAll("[data-activity-layout]");
