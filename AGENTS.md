@@ -9,6 +9,13 @@ Mango is a bridge between model hosting programs. The hosting program decides wh
 - Work in the primary branch. Create another branch only when the user explicitly requests it.
 - Fix reported bugs in Mango itself. Use client-specific investigation to gather evidence for the product fix. A repair is complete after releasing the Mango fix and updating the affected client through Mango's ordinary update process.
 
+## Live Mango network access on NucBox_M6Ultra
+
+- Vee explicitly authorizes Codex to use the saved Mango network master password without asking again when testing Mango changes on the live network or deploying and verifying a Mango release. Use it only for the enrolled Mango network and the authorized task.
+- For one-time setup or password rotation, run `powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File .\scripts\mango-network-login.ps1 -Save` from this checkout in an interactive terminal under Vee's account. Enter the password at the masked prompt. The script stores it in `secrets/mango-network-password.dpapi`, which Git ignores. Windows DPAPI ties the file to Vee's Windows profile on this host.
+- To unlock from Codex, run `./scripts/mango-network-login.ps1` on the same host and account. The installed CLI is `$env:LOCALAPPDATA/Programs/Mango/Mango.Cli.exe`. For a remote node, add `-Target <known-Mango-Tailscale-IP[:port]>` and use the same `--target` for subsequent CLI commands. The script passes the password directly to Mango on stdin and opens the normal ten-minute admin session. Follow [the admin CLI guide](docs/admin-cli.md) and [the release workflow](docs/releases.md). Run `admin logout` through the same CLI and target when finished.
+- Keep the password out of chats, command arguments, environment variables, logs, and Git. Use the script instead of inspecting or printing the credential. If the password rotates, Vee runs setup again. Remove the ignored credential file to disable unattended login.
+
 ## Host activity and model residency
 
 - Only an explicit local owner action can change the contribution role. Report temporary serving pauses and their reasons in the local UI and peer catalog. Keep the reported role equal to the owner's setting. Leech mode applies to the whole node, including YOLO deployments, while ingress still routes requests.
