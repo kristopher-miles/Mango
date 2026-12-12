@@ -20,6 +20,7 @@ document.addEventListener("DOMContentLoaded", () => {
     fields.address.replaceChildren(...data.addresses.map(ip => new Option(ip, ip)));
     for (const [name, value] of Object.entries(expected)) if (fields[name] && (name !== "address" || value != null)) fields[name].value = value ?? "";
     form.hidden = !!data.origin;
+    config.disabled = !data.origin;
     config.setAttribute("aria-expanded", String(!form.hidden));
     feedback.textContent = data.error || "";
     link.hidden = frame.hidden = !data.origin;

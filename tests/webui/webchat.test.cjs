@@ -1,7 +1,14 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { bodyFor, defaults } = require("../../src/Mango/wwwroot/webchat/studio.js");
+const { bodyFor, defaults, networkSample } = require("../../src/Mango/wwwroot/webchat/studio.js");
 const turn = (mode, patch = {}) => ({mode, model:"selected-model", prompt:"Fruit is ripe.", files:[], settings:defaults(mode), ...patch});
+
+test("network activity displays queue depth or the available slots reported by earlier nodes", () => {
+  const nodes = [{servingSlots:2,availableSlots:1},{servingSlots:3,availableSlots:2}];
+  assert.deepEqual(networkSample({nodes,waiting:0}),{kind:"queue",value:0,label:"0 queued"});
+  assert.deepEqual(networkSample({nodes}),{kind:"slots",value:3,label:"3 of 5 serving slots available"});
+  assert.equal(networkSample({}),null);
+});
 
 test("chat embeds text attachments and sends completed history and selected effort", async () => {
   const prior = turn("chat",{files:[new File(["North grove"],"notes.txt",{type:"text/plain"})], complete:true, output:"North."});

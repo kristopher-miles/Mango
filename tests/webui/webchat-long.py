@@ -46,7 +46,7 @@ class Replay(BaseHTTPRequestHandler):
             body = path.read_bytes()
             kind = mimetypes.guess_type(path)[0]
         elif self.path == "/v1/models":
-            body = b'{"data":[{"id":"flash-next","capabilities":["chat"]}]}'
+            body = b'{"data":[{"id":"flash-next","capabilities":["chat"],"reasoning_efforts":["low","high"]}]}'
             kind = "application/json"
         elif self.path == "/v1/network/capacity":
             body = b'{}'
@@ -63,7 +63,7 @@ class Replay(BaseHTTPRequestHandler):
         if self.path != "/v1/chat/completions":
             self.send_error(404)
             return
-        self.server.messages = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"]
+        self.server.request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
@@ -80,7 +80,7 @@ class Replay(BaseHTTPRequestHandler):
             chunk(answer[i:i+48])
             time.sleep(.045)
         self.wfile.write(("data: " + json.dumps({"choices":[{"delta":{"content":answer[1424:]}}]}) +
-                          "\n\ndata: [DONE]\n\n").encode())
+                          '\n\ndata: {"choices":[],"usage":{"completion_tokens":701},"timings":{"predicted_per_second":51.2}}\n\ndata: [DONE]\n\n').encode())
 
 
 def near_tail(page):
@@ -124,6 +124,8 @@ def replay(browser, server, sample, mobile, args):
             .observe({entryTypes:["longtask"]});
         }""")
         server.resume.clear()
+        if not args.profile_only:
+            page.locator(".composer #effort").select_option("high")
         page.locator("#prompt").fill(sample[-1]["prompt"])
         def metric(name):
             return next(v["value"] for v in client.send("Performance.getMetrics")["metrics"] if v["name"] == name)
@@ -133,12 +135,22 @@ def replay(browser, server, sample, mobile, args):
         expect(turns.last.locator(".result")).to_contain_text(sample[-1]["answer"][:75])
         expected = [{"role": role, "content": row[field]} for row in sample
                     for role, field in (("user","prompt"), ("assistant","answer"))][:-1]
-        assert server.messages == expected
+        assert server.request["messages"] == expected
+        if not args.profile_only:
+            assert server.request["reasoning_effort"] == "high" and server.request["stream_options"]["include_usage"]
         if mobile and not args.profile_only:
             # Reopen the pending turn from IndexedDB before another stream token arrives.
-            page.locator('.modes [data-mode="images"]').click()
+            page.locator("#menu").click()
+            page.keyboard.press("Escape")
+            expect(page.locator("#menu")).to_be_focused()
+            page.locator("#menu").click()
+            page.locator("#new").click()
+            expect(page.locator('#new-dialog [data-mode="images"]')).to_be_disabled()
+            page.locator('#new-dialog [data-mode="chat"]').click()
+            expect(turns).to_have_count(0)
             expect(page.locator("#cancel")).to_be_hidden()
-            page.locator('.modes [data-mode="chat"]').click()
+            page.locator("#menu").click()
+            page.get_by_role("button", name="The Alder Line", exact=True).click()
             expect(turns.last.locator(".result")).to_contain_text(sample[-1]["answer"][:75])
             turns.last.locator(".reply").evaluate("p => { window.partialReply = p.firstChild; }")
         if not mobile:
@@ -220,6 +232,13 @@ def replay(browser, server, sample, mobile, args):
         page.reload()
         expect(turns).to_have_count(25)
         assert turns.evaluate_all(READ) == sample and near_tail(page) <= 2
+        if not args.profile_only:
+            expect(turns.last.locator(".response-info")).to_contain_text("51.2 tok/s")
+            expect(turns.last.locator(".response-info")).to_contain_text("701 tokens")
+            expect(turns.first.locator(".response-info")).to_have_text("flash-next")
+            expect(page.locator(".composer #model")).to_be_visible()
+            expect(page.locator(".composer #effort")).to_have_value("high")
+            expect(page.locator("main h1, main .modes")).to_have_count(0)
         ready_ms = page.wait_for_function('performance.getEntriesByName("history-visible")[0]?.startTime').json_value()
         if args.screenshots:
             args.screenshots.mkdir(parents=True, exist_ok=True)

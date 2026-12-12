@@ -583,26 +583,23 @@ button[aria-pressed=true].quiet,.inventory-row[aria-pressed=true]{color:var(--gr
 }
 @media(max-width:370px){.primary-nav a{min-width:42px}}
 
-.webchat-actions{justify-content:flex-end;margin-bottom:8px;align-items:center}
+#chat-host{margin:12px;align-self:flex-start;width:min(800px,calc(100% - 24px))}
 #chat-host fieldset{border:0}
-#chat-host button{margin-top:12px}
-#chat-frame{width:100%;height:calc(100dvh - 148px);min-height:420px;border:1px solid var(--line);border-radius:12px;background:var(--canvas)}
-
-#main-content:has(#page-webchat:not([hidden])){position:relative;display:flex;flex-direction:column;padding:12px 16px;scrollbar-gutter:auto}
-#main-content:has(#page-webchat:not([hidden])) .page-heading{margin:0 88px 10px 0;min-height:36px}
-#main-content:has(#page-webchat:not([hidden])) #workspace{min-height:0;flex:1}
-#page-webchat{height:100%;display:flex;flex-direction:column}
-#page-webchat .webchat-actions{position:absolute;right:16px;top:12px}
-#page-webchat #chat-frame{flex:1;min-height:300px}
-#page-webchat #chat-host[hidden] ~ #chat-frame{min-height:0}
 #chat-host-status:empty{display:none}
-#page-webchat .webchat-actions{margin:0}
+#chat-frame{width:100%;min-height:0;flex:1;border:0;background:var(--canvas)}
+#main-content:has(#page-webchat:not([hidden])){display:flex;flex-direction:column;padding:0;scrollbar-gutter:auto}
+#main-content:has(#page-webchat:not([hidden])) .page-heading{margin:0;min-height:0}
+#main-content:has(#page-webchat:not([hidden])) .page-heading>div{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+#main-content:has(#page-webchat:not([hidden])) #workspace{min-height:0;flex:1}
+#page-webchat{height:100%;display:flex;flex-direction:column;overflow:auto}
+#chat-host:not([hidden]) ~ #chat-frame{display:none}
+body:not(:has(#page-webchat:not([hidden]))) #chat-config{display:none}
 @media(max-width:600px){
-  #main-content:has(#page-webchat:not([hidden])){padding:4px 0 0}
-  #main-content:has(#page-webchat:not([hidden])) .page-heading{margin:0 88px 4px 12px}
-  #page-webchat .webchat-actions{top:4px;right:8px}
-  #page-webchat #chat-frame{border-inline:0;border-radius:0}
-  #page-webchat #chat-host{margin-inline:8px}
-  body:has(#page-webchat:not([hidden])) .rail-status{padding-block:3px}
-  body:has(#page-webchat:not([hidden])) .primary-nav{padding-block:2px}
+  body:has(#page-webchat:not([hidden])) .app-sidebar{flex-direction:row;align-items:center}
+  body:has(#page-webchat:not([hidden])) .primary-nav{flex:1;padding:3px;gap:1px}
+  body:has(#page-webchat:not([hidden])) .primary-nav a{min-width:36px;height:36px;justify-content:center}
+  body:has(#page-webchat:not([hidden])) .primary-nav a span{display:none}
+  body:has(#page-webchat:not([hidden])) .rail-status{flex:none;padding:2px 4px;border-top:0;border-left:1px solid var(--line)}
+  body:has(#page-webchat:not([hidden])) .contribution-status{display:none}
+  body:has(#page-webchat:not([hidden])) .administration-actions{max-width:none;flex-wrap:nowrap;gap:1px}
 }

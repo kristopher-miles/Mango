@@ -17,6 +17,7 @@ const mediaMode = mode => mode === "images" || mode === "speech";
 const memory = new Map();
 let database, key = "", models = [], sessions = [], turns = [], current, files = [], inFlight, browsing = 0;
 let samples = [], catalogEpoch = 0, polling = false;
+let actionThread;
 
 function node(tag, text, className) {
   const element = document.createElement(tag);
@@ -71,27 +72,44 @@ function draft(mode) {
 function listModels() {
   return models.filter(m => m.capabilities?.includes(current.mode));
 }
+function setOptions(select, entries) {
+  if (select.options.length === entries.length && entries.every(([label,value],i) =>
+    select.options[i].text === label && select.options[i].value === value)) return;
+  select.replaceChildren(...entries.map(([label,value]) => new Option(label,value)));
+}
 function modelControls() {
   const matching = listModels(), select = $("#model");
   if (!current.model) current.model = matching[0]?.id || "";
-  select.replaceChildren(...matching.map(m => new Option(m.id,m.id)));
+  const available = matching.map(m => [m.id,m.id]);
   if (!matching.some(m => m.id === current.model))
-    select.add(new Option(current.model ? current.model + " · unavailable" : key ? "No available model" : "Add an API key", current.model));
+    available.push([current.model ? current.model + " · unavailable" : key ? "No available model" : "Add an API key", current.model]);
+  setOptions(select,available);
   select.value = current.model;
   const efforts = matching.find(m => m.id === current.model)?.reasoning_efforts || [];
   const effort = $("#effort");
-  effort.replaceChildren(new Option("Default effort",""), ...efforts.map(value => new Option(value,value)));
+  setOptions(effort,[["Effort",""], ...efforts.map(value => [value,value])]);
   effort.value = efforts.includes(current.settings.reasoning_effort) ? current.settings.reasoning_effort : "";
   effort.hidden = current.mode !== "chat" || !efforts.length;
   $("#send").formNoValidate = !key;
   $("#send").disabled = !!inFlight || !database || (!!key && !matching.some(m => m.id === current.model));
-  $("#send").textContent = key ? modes[current.mode][3] + " ↗" : "Add API key";
+  const sendLabel = key ? modes[current.mode][3] : "Add API key";
+  $("#send").title = sendLabel; $("#send").setAttribute("aria-label",sendLabel);
+  $("#send").replaceChildren(glyph(key ? "send" : "key"));
+  $("#model").title = current.model || "Model";
+  $("#effort").title = "Reasoning effort" + (effort.value ? " · " + effort.value : "");
   $("#cancel").hidden = inFlight?.turn.session !== current.id;
+  for (const choice of document.querySelectorAll("#new-dialog [data-mode]")) {
+    choice.disabled = !!key && !!models.length && !models.some(m => m.capabilities?.includes(choice.dataset.mode));
+    choice.title = choice.disabled ? "No available model for " + choice.textContent : choice.textContent;
+  }
 }
 function rail() {
-  $("#sessions").replaceChildren(...sessions.sort((a,b) => b.at-a.at).map(s => {
+  const rows = [...sessions].sort((a,b) => b.at-a.at);
+  if (!current.at) rows.unshift(current);
+  $("#sessions").replaceChildren(...rows.map(s => {
+    const row = node("div",null,"thread-row");
     const b = button(s.title,modes[s.mode][1],() => {
-      if (current.id === s.id) $("#library").classList.remove("open"); else choose(s);
+      if (current.id === s.id) setLibrary(false); else choose(s);
     });
     b.className = "entry"; b.append(node("span",s.title));
     b.setAttribute("aria-current",String(current.id === s.id));
@@ -99,17 +117,35 @@ function rail() {
       const hint = node("small","◷","hint"); hint.title = mediaHint; hint.tabIndex = 0;
       hint.setAttribute("aria-label", mediaHint); b.append(hint);
     }
+    row.append(b);
+    if (s.at) row.append(button("Actions for "+s.title,"more",() => {
+      actionThread = s;
+      $("#rename").disabled = $("#remove").disabled = !!inFlight;
+      $("#thread-actions").showModal();
+    }));
+    return row;
+  }));
+}
+function newThread() {
+  $("#new-dialog").showModal();
+}
+function initThreadChoices() {
+  $(".modes").append(...Object.entries(modes).map(([mode,[label,icon]]) => {
+    const b = button(label,icon,() => {
+      $("#new-dialog").close(); choose(draft(mode));
+      (mode === "transcription" ? $("#attach") : $("#prompt")).focus();
+    });
+    b.className = "mode-choice"; b.dataset.mode = mode; b.append(node("span",label));
     return b;
   }));
 }
-function navigation() {
-  $(".modes").replaceChildren(...Object.entries(modes)
-    .filter(([mode]) => mode !== "transcription" || current.mode === mode || models.some(m => m.capabilities?.includes(mode)))
-    .map(([mode,[label,icon]]) => {
-      const b = button(label,icon,() => { if (current.mode !== mode) choose(sessions.find(s => s.mode === mode) || draft(mode)); });
-      b.className = ""; b.dataset.mode = mode; b.append(node("span",label));
-      b.setAttribute("aria-pressed",String(current.mode === mode)); return b;
-    }));
+function setLibrary(open) {
+  const restoreFocus = $("#library").contains(document.activeElement);
+  $("#library").classList.toggle("open",open);
+  $("#scrim").hidden = !open; $("main").inert = open;
+  $("#menu").setAttribute("aria-expanded",String(open));
+  if (open) $("#new").focus();
+  else if (restoreFocus && $("#menu").offsetWidth) $("#menu").focus();
 }
 async function choose(session) {
   const epoch = ++browsing;
@@ -120,12 +156,10 @@ async function choose(session) {
   $("#prompt").rows = current.mode === "chat" ? 1 : 2;
   $("#attach").hidden = !["chat","systemone","transcription","embeddings"].includes(current.mode);
   $("#upload").multiple = current.mode !== "transcription"; $("#upload").accept = current.mode === "transcription" ? "audio/*" : "";
-  $("#library").classList.remove("open"); notice();
-  $("#title").textContent = current.title; $("#stamp").replaceChildren(glyph(modes[current.mode][1]),modes[current.mode][0]);
-  $("#remove").hidden = $("#rename").hidden = !session.at;
+  setLibrary(false); notice();
   $("#adjust").hidden = current.mode === "embeddings" || current.mode === "chat";
-  $("#options").hidden = $("#adjust").hidden; $("#adjust").setAttribute("aria-expanded",String(!$("#options").hidden));
-  renderOptions(); modelControls(); rail(); navigation(); drawFiles();
+  $("#options").hidden = $("#adjust").hidden || !!session.at; $("#adjust").setAttribute("aria-expanded",String(!$("#options").hidden));
+  renderOptions(); modelControls(); rail(); drawFiles();
   $("#turns").replaceChildren(); $("#latest").hidden = true;
   if (session.at) {
     try {
@@ -202,23 +236,72 @@ function meter(value,label) {
   bar.setAttribute("aria-label",label); bar.title = String(value); return bar;
 }
 function turnArticle(t) {
-  const article = node("article",null,"turn"), user = node("div",null,"turn-head");
+  const article = node("article",null,"turn");
   article.id = "turn-" + t.id;
-  user.append(node("span","You","speaker"),button("Reuse input","refresh",() => {
+  const reuse = button("Reuse input","refresh",() => {
     current.model = t.model; current.settings = structuredClone(t.settings); files = [...t.files];
-    $("#prompt").value = t.prompt; modelControls(); renderOptions(); drawFiles(); $("#prompt").focus();
-  }));
-  article.append(user,node("p",t.prompt));
+    $("#prompt").value = t.prompt; modelControls(); renderOptions(); drawFiles();
+    ($("#prompt").hidden ? $("#attach") : $("#prompt")).focus();
+  });
+  article.append(node("span","You","sr-only"),node("p",t.prompt,"user-message"));
   const facts = node("div",null,"facts");
   const tags = [...t.files.map(f => f.name),...Object.entries(t.settings)
     .filter(([k,v]) => v !== "" && k !== "questions").map(([k,v]) => k.replaceAll("_"," ")+" · "+v)];
   facts.append(...tags.map(tag => node("span",tag,"fact"))); article.append(facts);
-  article.append(turnResult(t));
+  const footer = node("footer",null,"response-foot");
+  footer.append(responseInfo(t),reuse);
+  if (!mediaMode(t.mode)) {
+    const copy = button("Copy response","copy",event => copyResponse(event.currentTarget,t.output));
+    copy.hidden = !t.output; footer.append(copy);
+  }
+  article.append(node("span","Assistant","sr-only"),turnResult(t),footer);
   return article;
+}
+async function copyResponse(control, output) {
+  const value = typeof output === "string" ? output : JSON.stringify(output);
+  try {
+    if (navigator.clipboard) await navigator.clipboard.writeText(value);
+    else {
+      const input = node("textarea"); input.className = "sr-only"; input.value = value;
+      document.body.append(input); const focus = document.activeElement;
+      try { input.select(); if (!document.execCommand("copy")) throw Error(); }
+      finally { input.remove(); focus?.focus({preventScroll:true}); }
+    }
+    control.title = "Copied"; control.setAttribute("aria-label",control.title); control.replaceChildren(glyph("check"));
+    setTimeout(() => {
+      control.title = "Copy response"; control.setAttribute("aria-label",control.title); control.replaceChildren(glyph("copy"));
+    },1600);
+  } catch { notice("Copy unavailable. Select the response to copy it."); }
+}
+function responseInfo(t) {
+  const info = node("div",null,"response-info");
+  info.append(glyph(modes[t.mode][1]),node("span",t.model));
+  const m = t.metrics;
+  if (!m) return info;
+  const metric = (text,title) => { const item = node("span",text); item.title = title; info.append(item); };
+  if (Number.isFinite(m.elapsedMs)) metric((m.elapsedMs/1000).toLocaleString(undefined,{maximumFractionDigits:1})+" s","Elapsed request time including queue and transfer");
+  if (m.tokens != null) metric(m.tokens.toLocaleString()+" tokens","Output tokens reported for this response");
+  if (m.rate > 0) metric(m.rate.toLocaleString(undefined,{maximumFractionDigits:1})+" tok/s","Provider generation speed for this response");
+  else if (m.elapsedMs > 0 && t.complete && t.mode === "chat") {
+    const counted = m.tokens != null;
+    const rate = (counted ? m.tokens : Array.from(t.output || "").length)*1000/m.elapsedMs;
+    metric(rate.toLocaleString(undefined,{maximumFractionDigits:1})+(counted ? " tok/s" : " chars/s"),"Average output over elapsed request time, including waiting");
+  }
+  return info;
+}
+function readMetrics(data, t) {
+  const tokens = data.usage?.completion_tokens ?? data.timings?.predicted_n;
+  const rate = data.timings?.predicted_per_second;
+  if (Number.isInteger(tokens) && tokens >= 0) t.metrics.tokens = tokens;
+  if (Number.isFinite(rate) && rate > 0) t.metrics.rate = rate;
+  else if (data.timings?.predicted_ms > 0 && data.timings?.predicted_n > 0)
+    t.metrics.rate = data.timings.predicted_n*1000/data.timings.predicted_ms;
+  else if (data.metrics?.generation_time_ms > 0 && t.metrics.tokens > 1)
+    t.metrics.rate = (t.metrics.tokens-1)*1000/data.metrics.generation_time_ms;
+  else if (data.metrics?.mean_itl_ms > 0) t.metrics.rate = 1000/data.metrics.mean_itl_ms;
 }
 function turnResult(t) {
   const result = node("div",null,"result"), live = memory.get(t.id);
-  result.append(node("span",t.model,"speaker"));
   if (t.mode === "chat") {
     const reply = node("p",null,"reply"); reply.append(document.createTextNode(t.output || "")); result.append(reply);
     if (t.error || !t.output) result.append(node("p",t.error || pendingLabel(t),"turn-status"));
@@ -264,7 +347,7 @@ function turnResult(t) {
 function pendingLabel(t) {
   return inFlight?.turn.id === t.id ? "Generating…" : "Interrupted · input saved.";
 }
-function updateResult(t) {
+function updateResult(t, finished = false) {
   const result = document.getElementById("turn-" + t.id)?.querySelector(".result");
   if (!result) return false;
   const follow = nearBottom();
@@ -276,6 +359,12 @@ function updateResult(t) {
     else if (t.error) status.textContent = t.error;
     else if (t.output) status?.remove();
   } else result.replaceWith(turnResult(t));
+  if (finished) {
+    const footer = document.getElementById("turn-"+t.id).querySelector(".response-foot");
+    footer.querySelector(".response-info").replaceWith(responseInfo(t));
+    const copy = footer.querySelector('[aria-label="Copy response"]');
+    if (copy) copy.hidden = !t.output;
+  }
   if (follow) bottom();
   return follow;
 }
@@ -306,7 +395,7 @@ async function bodyFor(t, history) {
       messages.push({role:"user",content:await chatContent(previous)});
       if (previous !== t) messages.push({role:"assistant",content:previous.output});
     }
-    return {...body,...s,messages,stream:true};
+    return {...body,...s,messages,stream:true,stream_options:{include_usage:true}};
   }
   if (t.mode === "images") return {...body,...s,prompt:t.prompt,response_format:"b64_json"};
   if (t.mode === "speech") return {...body,...s,input:t.prompt};
@@ -354,7 +443,7 @@ async function apiFetch(path, options = {}, credential = key) {
 }
 async function streamChat(response, t) {
   if (!response.headers.get("content-type")?.includes("text/event-stream")) {
-    const json = await response.json(); t.output = json.choices?.[0]?.message?.content;
+    const json = await response.json(); readMetrics(json,t); t.output = json.choices?.[0]?.message?.content;
     if (!t.output) throw new Error("The model returned no message."); return;
   }
   const reader = response.body.getReader(), decoder = new TextDecoder();
@@ -365,6 +454,7 @@ async function streamChat(response, t) {
     const data = value.slice(5).trim(); if (data === "[DONE]") { finished = true; return; }
     if (!data) return;
     const json = JSON.parse(data); if (json.error) throw new Error(json.error.message || "Generation failed.");
+    readMetrics(json,t);
     const choice = json.choices?.[0];
     if (typeof choice?.delta?.content === "string") t.output += choice.delta.content;
   }
@@ -389,6 +479,7 @@ async function receive(response,t) {
     memory.set(t.id,{urls:[URL.createObjectURL(blob)],ext:t.settings.response_format}); return;
   }
   const data = await response.json();
+  readMetrics(data,t);
   if (t.mode === "images") {
     if (!data.data?.length) throw new Error("The model returned no images.");
     const blobs = data.data.map(item => {
@@ -415,7 +506,7 @@ async function submit(event) {
   const t = {id:uid(),session:s.id,at:s.at,mode:s.mode,model:s.model,prompt,files:[...files],settings:s.settings};
   const controller = new AbortController();
   inFlight = {turn:t,controller}; modelControls(); notice();
-  let saved = false;
+  let saved = false, started;
   try {
     const body = await bodyFor(t,turns);
     await write((ss,ts,tx) => {
@@ -424,12 +515,14 @@ async function submit(event) {
     });
     saved = true; sessions = [s,...sessions.filter(item => item.id !== s.id)];
     if (current.id === s.id) {
-      current = {...s,settings:structuredClone(s.settings)}; $("#title").textContent = s.title; $("#remove").hidden = $("#rename").hidden = false;
+      current = {...s,settings:structuredClone(s.settings)};
       files = []; $("#prompt").value = ""; renderOptions(); drawFiles();
       if (!turns.some(row => row.id === t.id)) { turns.push(t); $("#turns").append(turnArticle(t)); }
+      $("#options").hidden = true; $("#adjust").setAttribute("aria-expanded","false");
       rail(); bottom();
     }
     const multipart = body instanceof FormData;
+    t.metrics = {}; started = performance.now();
     const response = await apiFetch(endpoints[t.mode], {method:"POST",headers:multipart ? {} : {"Content-Type":"application/json"},
       body:multipart ? body : JSON.stringify(body),signal:controller.signal});
     await receive(response,t); t.complete = true;
@@ -437,13 +530,14 @@ async function submit(event) {
     t.error = controller.signal.aborted ? "Generation stopped." : error.message;
     if (current.id === s.id) notice(t.error);
   } finally {
+    if (started !== undefined) t.metrics.elapsedMs = Math.round(performance.now()-started);
     if (saved) {
       try { await write((ss,ts) => { const read = ss.get(s.id); read.onsuccess = () => { if (read.result) ts.put(t); }; }); }
       catch (error) { storageError(error); }
     }
     inFlight = null; modelControls();
     if (current.id === s.id) {
-      const follow = updateResult(t);
+      const follow = updateResult(t,true);
       if (follow && t.complete && t.mode === "images") {
         const gallery = document.getElementById("turn-" + t.id)?.querySelector(".gallery");
         const top = $("#scroll").scrollTop;
@@ -457,12 +551,21 @@ async function submit(event) {
 }
 async function refresh() {
   const epoch = ++catalogEpoch;
-  if (!key) { models = []; modelControls(); navigation(); return; }
+  if (!key) { models = []; modelControls(); return; }
   try {
     const data = await (await apiFetch("models")).json();
     if (epoch !== catalogEpoch) return;
-    models = data.data; modelControls(); navigation();
+    models = data.data; modelControls();
   } catch (error) { if (epoch === catalogEpoch) { models = []; modelControls(); notice(error.message); } }
+}
+function networkSample(data) {
+  if (Number.isFinite(data.waiting)) return {kind:"queue",value:data.waiting,label:data.waiting+" queued"};
+  // Earlier nodes expose observed serving slots without a queue depth.
+  const nodes = data.nodes?.filter(n => Number.isFinite(n.servingSlots) && Number.isFinite(n.availableSlots));
+  if (!nodes?.length) return null;
+  const total = nodes.reduce((sum,n) => sum+n.servingSlots,0);
+  const available = nodes.reduce((sum,n) => sum+n.availableSlots,0);
+  return {kind:"slots",value:available,label:available+" of "+total+" serving slots available"};
 }
 async function poll() {
   if (polling || !key || document.hidden || !onScreen) return;
@@ -473,18 +576,23 @@ async function poll() {
     if (credential !== key) return;
     const measured = data.generationTokensPerSecond;
     const rate = measured ?? (data.outputTokensLast10Minutes == null ? null : data.outputTokensLast10Minutes/data.windowSeconds);
-    const queue = data.waiting;
-    if (Number.isFinite(queue)) samples = [...samples.slice(-15),queue];
+    const sample = networkSample(data), pulse = $("#pulse");
+    pulse.hidden = !sample;
+    if (!sample) return;
+    if (pulse.dataset.metric !== sample.kind) samples = [];
+    pulse.dataset.metric = sample.kind;
+    samples = [...samples.slice(-15),sample.value];
     const peak = Math.max(1,...samples);
-    $("#pulse polyline").setAttribute("points",samples.map((n,i) => (i*42/Math.max(1,samples.length-1))+","+(17-n*14/peak)).join(" "));
-    $("#pulse span").textContent = (queue ?? "—")+" queued · "+(rate == null ? "—" : rate.toFixed(1))+" tok/s";
-    $("#pulse").title = "Network queue · "+(measured == null ? "average output tokens/s over 10 minutes" : "latest observed generation speed in tokens/s")+(data.missing?.length ? " · partial network coverage" : "");
-  } catch { if (credential === key) { $("#pulse span").textContent = "Network unavailable"; $("#pulse polyline").setAttribute("points",""); } }
+    const history = samples.length === 1 ? [sample.value,sample.value] : samples;
+    $("#pulse polyline").setAttribute("points",history.map((n,i) => (i*42/(history.length-1))+","+(17-n*14/peak)).join(" "));
+    pulse.title = "Network · "+sample.label+(Number.isFinite(rate) ? " · "+rate.toFixed(1)+" tok/s "+(measured == null ? "over the last 10 minutes" : "on the latest generation") : "")+(data.missing?.length ? " · partial coverage" : "");
+    pulse.setAttribute("aria-label",pulse.title);
+  } catch { if (credential === key) $("#pulse").hidden = true; }
   finally { polling = false; }
 }
 function editSessionDialog(session, rename) {
   const dialog = $("#session-dialog"), input = $("#session-name");
-  $("#session-action-title").textContent = rename ? "Rename session" : "Delete “"+session.title+"”?";
+  $("#session-action-title").textContent = rename ? "Rename thread" : "Delete “"+session.title+"”?";
   $("#session-apply").textContent = rename ? "Rename" : "Delete";
   $("#session-name-label").hidden = input.disabled = !rename;
   input.value = session.title; dialog.returnValue = "";
@@ -497,26 +605,30 @@ function editSessionDialog(session, rename) {
 function openKey() { $("#credential").value = key; $("#key-dialog").showModal(); $("#credential").focus(); }
 let onScreen = true;
 async function boot() {
+  document.body.classList.toggle("embedded",window.self !== window.top);
+  initThreadChoices();
   current = draft("chat");
   const cancel = button("Stop generation","close",() => inFlight?.controller.abort()); cancel.id = "cancel"; cancel.hidden = true;
   $("#send").before(cancel);
-  $("#attach").replaceChildren(glyph("add")); $("#adjust").replaceChildren(glyph("system")); $("#remove").replaceChildren(glyph("close")); $("#rename").replaceChildren(glyph("edit"));
+  $("#attach").replaceChildren(glyph("add")); $("#adjust").replaceChildren(glyph("system"));
   $("#api-key").onclick = openKey; $("#dismiss").onclick = () => $("#key-dialog").close();
   $("#key-dialog form").onsubmit = async event => {
     event.preventDefault();
     try {
       const next = $("#credential").value.trim();
       if (next) localStorage.setItem("mango.webchat.key",next); else localStorage.removeItem("mango.webchat.key");
-      key = next; catalogEpoch++; models = []; samples = []; $("#pulse span").textContent = "—"; $("#pulse polyline").setAttribute("points","");
+      key = next; catalogEpoch++; models = []; samples = []; $("#pulse").hidden = true; $("#pulse polyline").setAttribute("points","");
       $("#credential").value = ""; $("#key-dialog").close(); notice(); await refresh(); await poll();
     } catch (error) { storageError(error); }
   };
   $("#attach").onclick = () => $("#upload").click();
   $("#upload").onchange = e => { files = current.mode === "transcription" ? [...e.target.files] : [...files,...e.target.files]; e.target.value = ""; drawFiles(); };
-  $("#new").onclick = () => choose(draft(current.mode));
+  $("#new").onclick = newThread;
+  $("#dismiss-new").onclick = () => $("#new-dialog").close();
+  $("#dismiss-actions").onclick = () => $("#thread-actions").close();
   $("#rename").onclick = async () => {
-    if (inFlight) return;
-    const s = current, title = await editSessionDialog(s,true);
+    $("#thread-actions").close();
+    const s = actionThread, title = await editSessionDialog(s,true);
     if (!title || title === s.title) return;
     try {
       await write((ss,ts,tx) => {
@@ -524,32 +636,40 @@ async function boot() {
         req.onsuccess = () => { if (req.result) ss.put({...req.result,title}); else tx.abort(); };
       });
       s.title = title; const stored = sessions.find(row => row.id === s.id); if (stored) stored.title = title;
-      if (current.id === s.id) $("#title").textContent = title;
+      if (current.id === s.id) current.title = title;
       rail();
     } catch (error) { storageError(error); }
   };
   $("#remove").onclick = async () => {
-    const s = current;
+    $("#thread-actions").close();
+    const s = actionThread;
     if (!s.at || inFlight || !await editSessionDialog(s,false)) return;
     try {
+      const rows = await readRows("turns",s.id);
       await write((ss,ts) => {
         ss.delete(s.id); const req = ts.index("session").openCursor(s.id);
         req.onsuccess = () => { const cursor = req.result; if (cursor) { cursor.delete(); cursor.continue(); } };
       });
-      for (const t of turns) { memory.get(t.id)?.urls.forEach(url => URL.revokeObjectURL(url)); memory.delete(t.id); }
-      sessions = sessions.filter(item => item.id !== s.id); await choose(sessions[0] || draft(s.mode));
+      for (const t of rows) { memory.get(t.id)?.urls.forEach(url => URL.revokeObjectURL(url)); memory.delete(t.id); }
+      sessions = sessions.filter(item => item.id !== s.id);
+      if (current.id === s.id) {
+        await choose(sessions[0] || draft("chat"));
+        if (!sessions.length) newThread();
+      } else rail();
     } catch (error) { storageError(error); }
   };
   window.addEventListener("storage", event => {
     if (event.key === "mango.webchat.key" || event.key === null) {
       key = localStorage.getItem("mango.webchat.key") || ""; models = []; samples = [];
-      $("#pulse span").textContent = "—"; $("#pulse polyline").setAttribute("points",""); refresh();
+      $("#pulse").hidden = true; $("#pulse polyline").setAttribute("points",""); refresh();
     }
   });
   $("#model").onchange = () => { current.model = $("#model").value; delete current.settings.reasoning_effort; modelControls(); };
-  $("#effort").onchange = () => { current.settings.reasoning_effort = $("#effort").value; };
+  $("#effort").onchange = () => { current.settings.reasoning_effort = $("#effort").value; modelControls(); };
   $("#adjust").onclick = () => { $("#options").hidden = !$("#options").hidden; $("#adjust").setAttribute("aria-expanded",String(!$("#options").hidden)); };
-  $("#menu").onclick = () => $("#library").classList.toggle("open");
+  $("#menu").onclick = () => setLibrary(true);
+  $("#scrim").onclick = $("#close-library").onclick = () => setLibrary(false);
+  matchMedia("(max-width:780px)").addEventListener("change",() => setLibrary(false));
   $("#latest").onclick = () => { bottom(); $("#scroll").focus({preventScroll:true}); };
   $("#scroll").onkeydown = event => {
     if (event.target !== event.currentTarget || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
@@ -572,17 +692,22 @@ async function boot() {
     showLatest();
   });
   size.observe(transcript); size.observe($(".sheet"));
-  document.addEventListener("pointerdown", e => { if (!e.target.closest("#library,#menu")) $("#library").classList.remove("open"); });
-  document.addEventListener("keydown",e => { if (e.key === "Escape") $("#library").classList.remove("open"); });
+  document.addEventListener("keydown",e => {
+    if (e.key === "Escape" && !$("dialog[open]") && $("#library").classList.contains("open")) setLibrary(false);
+  });
+  $(".composer").addEventListener("invalid", e => {
+    if ($("#options").contains(e.target)) { $("#options").hidden = false; $("#adjust").setAttribute("aria-expanded","true"); }
+  },true);
   $(".composer").onsubmit = submit;
   $("#prompt").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!$("#send").disabled) $(".composer").requestSubmit(); } };
   try {
     key = localStorage.getItem("mango.webchat.key") || "";
     database = await openDb(); sessions = await readRows("sessions");
     await choose(sessions.sort((a,b) => b.at-a.at)[0] || current);
+    if (!sessions.length) newThread();
   } catch (error) { await choose(current); storageError(error); }
   new IntersectionObserver(entries => { onScreen = entries[0].isIntersecting; if (onScreen) poll(); }).observe(document.body);
   document.addEventListener("visibilitychange",() => { if (!document.hidden) poll(); }); setInterval(poll,30000);
 }
-if (typeof module !== "undefined" && module.exports) module.exports = {bodyFor, defaults};
+if (typeof module !== "undefined" && module.exports) module.exports = {bodyFor, defaults, networkSample};
 else boot();

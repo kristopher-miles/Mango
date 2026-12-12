@@ -11,39 +11,23 @@
   <script src="/studio.js" defer></script>
 </head>
 <body class="studio">
-  <aside id="library" aria-label="Session library">
-    <div class="wordmark"><img src="/mango.svg" alt="" width="29" height="29"> Mango <small>Webchat</small></div>
-    <button id="new">＋ New session</button>
-    <h2 class="eyebrow">Saved sessions</h2>
-    <nav id="sessions" aria-label="Saved sessions"></nav>
-    <footer>
+  <aside id="library" aria-label="Thread library">
+    <div class="library-head"><div class="wordmark"><img src="/mango.svg" alt="" width="24" height="24"> Mango</div><button class="icon" id="close-library" aria-label="Close threads" title="Close threads"><svg class="glyph"><use href="/glyphs.svg#close"></use></svg></button></div>
+    <button id="new"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#edit"></use></svg>New thread</button>
+    <h2 class="eyebrow">Threads</h2>
+    <nav id="sessions" aria-label="Saved threads"></nav>
+    <div class="library-foot">
       <button id="api-key"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#key"></use></svg> API key</button>
+      <div id="pulse" tabindex="0" aria-label="Network activity" title="Network activity" hidden><svg viewBox="0 0 44 20" aria-hidden="true"><polyline points=""></polyline></svg></div>
       <button class="icon" id="theme-toggle" title="Switch theme" aria-label="Switch theme">
         <svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#sun"></use></svg>
       </button>
-    </footer>
+    </div>
   </aside>
+  <button id="scrim" type="button" aria-label="Close threads" tabindex="-1" hidden></button>
   <main>
-    <header class="toolbar">
-      <button class="icon" id="menu" aria-label="Saved sessions" title="Saved sessions">☰</button>
-      <nav class="modes" aria-label="Session type"></nav>
-      <div id="pulse" tabindex="0" title="Network queue and observed output rate">
-        <svg viewBox="0 0 44 20" aria-hidden="true"><polyline points=""></polyline></svg><span>—</span>
-      </div>
-    </header>
     <div id="scroll" role="region" aria-label="Conversation" tabindex="0">
       <div class="sheet">
-        <div class="sessionhead">
-          <div><div class="stamp" id="stamp"></div><h1 id="title"></h1></div>
-          <div class="tools">
-            <button class="icon" id="rename" title="Rename session" aria-label="Rename session" hidden></button>
-            <button class="icon" id="remove" title="Delete session" aria-label="Delete session" hidden></button>
-          </div>
-        </div>
-        <div class="modelrow">
-          <select id="model" title="Model" aria-label="Model"></select>
-          <select id="effort" title="Reasoning effort" aria-label="Reasoning effort" hidden></select>
-        </div>
         <div id="turns"></div>
       </div>
     </div>
@@ -55,16 +39,27 @@
         <div id="files" class="facts"></div>
         <div class="compose-actions">
           <div class="tools">
+            <button class="icon" id="menu" type="button" aria-label="Threads" title="Threads" aria-controls="library" aria-expanded="false"><svg class="glyph"><use href="/glyphs.svg#library"></use></svg></button>
             <button class="icon" id="attach" type="button" title="Attach files" aria-label="Attach files"></button>
             <input id="upload" type="file" multiple hidden>
             <button class="icon" id="adjust" type="button" title="Session controls" aria-label="Session controls" aria-controls="options"></button>
-            <button class="icon" id="latest" type="button" title="Jump to latest message" aria-label="Jump to latest message" hidden><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#latest"></use></svg></button>
+            <select id="model" title="Model" aria-label="Model"></select>
+            <select id="effort" title="Reasoning effort" aria-label="Reasoning effort" hidden></select>
           </div>
-          <button id="send" type="submit"></button>
+          <button class="icon" id="latest" type="button" title="Jump to latest message" aria-label="Jump to latest message" hidden><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#latest"></use></svg></button>
+          <button id="send" type="submit" aria-label="Send" disabled></button>
         </div>
       </form>
     </div>
   </main>
+  <dialog id="new-dialog" aria-labelledby="new-title">
+    <div class="dialog-heading"><h2 id="new-title">New thread</h2><button class="icon" id="dismiss-new" aria-label="Close" title="Close"><svg class="glyph"><use href="/glyphs.svg#close"></use></svg></button></div>
+    <div class="modes"></div>
+  </dialog>
+  <dialog id="thread-actions" aria-labelledby="actions-title">
+    <div class="dialog-heading"><h2 id="actions-title">Thread actions</h2><button class="icon" id="dismiss-actions" aria-label="Close" title="Close"><svg class="glyph"><use href="/glyphs.svg#close"></use></svg></button></div>
+    <button class="quiet" id="rename">Rename thread</button><button class="quiet" id="remove">Delete thread</button>
+  </dialog>
   <dialog id="key-dialog" aria-labelledby="key-title">
     <form>
       <h2 id="key-title">Inference API key</h2>
@@ -78,7 +73,7 @@
   <dialog id="session-dialog" aria-labelledby="session-action-title">
     <form method="dialog">
       <h2 id="session-action-title"></h2>
-      <label id="session-name-label">Session name<input id="session-name" maxlength="160" required></label>
+      <label id="session-name-label">Thread name<input id="session-name" maxlength="160" required></label>
       <div class="dialog-actions">
         <button value="cancel" class="quiet" formnovalidate>Cancel</button>
         <button id="session-apply" value="apply"></button>
