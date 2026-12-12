@@ -27,7 +27,8 @@ body.studio{--tone:var(--green);display:grid;grid-template-columns:250px minmax(
 .modes button[aria-pressed=true]{color:var(--ink);background:var(--hover)}
 #pulse{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:11px;font-variant-numeric:tabular-nums;white-space:nowrap}
 #pulse svg{width:42px;height:18px;stroke:var(--green);fill:none;stroke-width:2}
-#scroll{overflow:auto;scrollbar-gutter:stable both-edges}
+#scroll{overflow:auto;overscroll-behavior:contain;scrollbar-gutter:stable both-edges}
+#scroll:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
 .studio .sheet,.studio .dock{width:min(800px,calc(100% - 64px));margin:auto}
 .studio .sheet{padding:clamp(26px,6vh,64px) 0 20px}
 .studio .stamp{color:var(--tone);font-size:11px;letter-spacing:.14em;text-transform:uppercase;font-weight:650}
@@ -89,6 +90,20 @@ body.studio{grid-template-rows:minmax(0,1fr)}
 .studio .question-row input,.studio .question-row select{width:100%}
 .studio .fields>label>input{width:100%}
 @media(max-width:780px){.studio .question-row label{flex-basis:70px}.studio .modes{flex-wrap:nowrap}.studio .modes button{min-width:28px}.studio .modes button[aria-pressed=true]{color:var(--tone)}}
+@media(max-width:780px){#scroll{scrollbar-gutter:auto}.studio .result{padding:12px}.studio .dock{padding:6px 0 8px}.studio .composer{padding:8px 10px}}
+
+body[data-mode=chat] .composer{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:end;column-gap:6px;padding:7px 8px}
+body[data-mode=chat] .compose-actions{display:contents}
+body[data-mode=chat] .compose-actions .tools{grid-area:2 / 1}
+body[data-mode=chat] #prompt{grid-area:2 / 2;min-height:36px;field-sizing:content;resize:none;padding:7px 2px}
+body[data-mode=chat] :is(#send,#cancel){grid-area:2 / 3}
+body[data-mode=chat] #cancel:not([hidden]) + #send{display:none}
+body[data-mode=chat] #files{grid-area:1 / 1 / 2 / -1;margin:0 0 5px}
+@supports not (field-sizing:content){body[data-mode=chat] #prompt{min-height:3.5em;resize:vertical}}
+@media(max-height:480px){
+  .studio .toolbar{min-height:40px;padding-block:3px}
+  .studio .dock{padding-block:4px}
+}
 .studio .criteria{display:grid;gap:6px;flex-basis:100%;padding-inline-start:10px;border-left:2px solid var(--line)}
 .studio .criterion{display:flex;align-items:end;gap:8px}
 .studio .criteria>button{justify-self:start}

@@ -2,6 +2,25 @@
 
 December 11, 2026. A locally built leech served the Webchat tab and routed requests to the enrolled Mango network using a temporary inference key. The catalog exposed 26 model names during qualification. The test key was revoked and the temporary node retired after verification. The installed fleet stayed on its existing release.
 
+## A 50-message chat
+
+[Open the scrollable transcript](long-chat.html). *The Alder Line* contains 25 two-sentence editorial requests and 25 replies drafted with `flash-next` on the enrolled Mango network. The replies were edited to exactly 500 whitespace-delimited words each. The closing prompt went to Mango with the preceding 24 exchanges.
+
+The browser regression opens 24 saved exchanges from IndexedDB and sends the 25th prompt through the production composer. A local HTTP fixture checks all 49 request messages, then replays the closing answer as server-sent events. The test selects text in exchange 12 during generation, scrolls using a wheel and emulated touch, exercises Home, End, Page Up, Page Down and jump-to-latest, and checks every message after reload. It also switches away from a streaming conversation and back while the stream is paused.
+
+In three desktop replays on the previous commit (`834b955`), a single send detached earlier exchange elements a median of 288 times and cleared the selection. The updated renderer appended to the active reply, detached zero earlier exchanges, and preserved both the selection and its reading position. The median main-thread time from send through completion went from 196.5 ms to 51.3 ms.
+
+| Edge viewport | Transcript height | Visible transcript | 95th-percentile frame interval while scrolling | Restore from IndexedDB and paint |
+| --- | ---: | ---: | ---: | ---: |
+| Desktop, 1440 × 900 | 22,076 px | 748 px | 16.8 ms | 58 ms |
+| Phone emulation, 390 × 844 | 39,128 px | 724 px | 16.8 ms | 67 ms |
+
+Timings are medians of three headless Edge runs on this Windows machine using the standalone Webchat layout. Each scrolling sample traversed the full transcript over 90 animation frames. A separate run at 4× emulated CPU slowdown recorded 95th-percentile frame intervals of 16.8 ms on both viewports. The throttled phone run recorded one 50 ms main-thread task during generation and navigation.
+
+The locally built Mango dashboard also passed at 1440 × 900, 390 × 844, 844 × 390 and 320 × 568. Each had one transcript scrollbar, a visible composer and zero horizontal overflow. Compared with the previous commit, the compact chat composer and mobile spacing increased the phone tab’s reading area from 468 to 578 pixels. Landscape increased from 123 to 208 pixels. [Desktop screenshot](long-tab-desktop.png) · [Phone screenshot](long-tab-mobile.png) · [Landscape screenshot](long-tab-landscape.png)
+
+Run `python tests/webui/webchat-long.py` from the checkout with Python Playwright and Edge installed. Add `--cpu-rate 4` to repeat the throttled run. The regression uses a disposable browser context and a loopback replay server.
+
 ## Live endpoint results
 
 | Surface | Model and endpoint | Browser evidence |

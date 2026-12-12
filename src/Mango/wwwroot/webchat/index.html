@@ -31,7 +31,7 @@
         <svg viewBox="0 0 44 20" aria-hidden="true"><polyline points=""></polyline></svg><span>—</span>
       </div>
     </header>
-    <div id="scroll">
+    <div id="scroll" role="region" aria-label="Conversation" tabindex="0">
       <div class="sheet">
         <div class="sessionhead">
           <div><div class="stamp" id="stamp"></div><h1 id="title"></h1></div>
@@ -58,6 +58,7 @@
             <button class="icon" id="attach" type="button" title="Attach files" aria-label="Attach files"></button>
             <input id="upload" type="file" multiple hidden>
             <button class="icon" id="adjust" type="button" title="Session controls" aria-label="Session controls" aria-controls="options"></button>
+            <button class="icon" id="latest" type="button" title="Jump to latest message" aria-label="Jump to latest message" hidden><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#latest"></use></svg></button>
           </div>
           <button id="send" type="submit"></button>
         </div>

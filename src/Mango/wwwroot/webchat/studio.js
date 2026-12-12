@@ -2,7 +2,7 @@
 
 const $ = selector => document.querySelector(selector);
 const modes = {
-  chat: ["Chat", "chat", "Message the model…", "Send"],
+  chat: ["Chat", "chat", "Message…", "Send"],
   images: ["Image", "image", "Describe an image…", "Generate"],
   speech: ["Audio", "speaker", "Text to speak…", "Synthesize"],
   transcription: ["Transcribe", "mic", "Attach an audio recording", "Transcribe"],
@@ -86,10 +86,13 @@ function modelControls() {
   $("#send").formNoValidate = !key;
   $("#send").disabled = !!inFlight || !database || (!!key && !matching.some(m => m.id === current.model));
   $("#send").textContent = key ? modes[current.mode][3] + " ↗" : "Add API key";
+  $("#cancel").hidden = inFlight?.turn.session !== current.id;
 }
 function rail() {
   $("#sessions").replaceChildren(...sessions.sort((a,b) => b.at-a.at).map(s => {
-    const b = button(s.title,modes[s.mode][1],() => choose(s));
+    const b = button(s.title,modes[s.mode][1],() => {
+      if (current.id === s.id) $("#library").classList.remove("open"); else choose(s);
+    });
     b.className = "entry"; b.append(node("span",s.title));
     b.setAttribute("aria-current",String(current.id === s.id));
     if (mediaMode(s.mode)) {
@@ -114,6 +117,7 @@ async function choose(session) {
   document.body.dataset.mode = current.mode;
   files = []; turns = []; $("#prompt").value = ""; $("#prompt").placeholder = modes[current.mode][2];
   $("#prompt").hidden = current.mode === "transcription";
+  $("#prompt").rows = current.mode === "chat" ? 1 : 2;
   $("#attach").hidden = !["chat","systemone","transcription","embeddings"].includes(current.mode);
   $("#upload").multiple = current.mode !== "transcription"; $("#upload").accept = current.mode === "transcription" ? "audio/*" : "";
   $("#library").classList.remove("open"); notice();
@@ -121,16 +125,22 @@ async function choose(session) {
   $("#remove").hidden = $("#rename").hidden = !session.at;
   $("#adjust").hidden = current.mode === "embeddings" || current.mode === "chat";
   $("#options").hidden = $("#adjust").hidden; $("#adjust").setAttribute("aria-expanded",String(!$("#options").hidden));
-  renderOptions(); modelControls(); rail(); navigation(); drawFiles(); drawTurns();
+  renderOptions(); modelControls(); rail(); navigation(); drawFiles();
+  $("#turns").replaceChildren(); $("#latest").hidden = true;
   if (session.at) {
     try {
       const rows = await readRows("turns",session.id);
       if (epoch !== browsing) return;
-      turns = rows.sort((a,b) => a.at-b.at); drawTurns(); bottom();
+      turns = rows.map(row => inFlight?.turn.id === row.id ? inFlight.turn : row).sort((a,b) => a.at-b.at);
+      $("#turns").replaceChildren(...turns.map(turnArticle)); bottom();
     } catch (error) { storageError(error); }
   }
 }
 function bottom() { $("#scroll").scrollTop = $("#scroll").scrollHeight; }
+function nearBottom() {
+  const scroll = $("#scroll");
+  return scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop <= 2;
+}
 function renderOptions() {
   const options = $("#options"), s = current.settings; options.replaceChildren();
   function field(label, name, type, constraints = {}, owner = s, parent = options) {
@@ -191,57 +201,83 @@ function meter(value,label) {
   const bar = node("meter"); bar.min = 0; bar.max = 1; bar.value = value;
   bar.setAttribute("aria-label",label); bar.title = String(value); return bar;
 }
-function drawTurns() {
-  $("#turns").replaceChildren(...turns.map(t => {
-    const article = node("article",null,"turn"), user = node("div",null,"turn-head");
-    user.append(node("span","You","speaker"),button("Reuse input","refresh",() => {
-      current.model = t.model; current.settings = structuredClone(t.settings); files = [...t.files];
-      $("#prompt").value = t.prompt; modelControls(); renderOptions(); drawFiles(); $("#prompt").focus();
-    }));
-    article.append(user,node("p",t.prompt));
-    const facts = node("div",null,"facts");
-    const tags = [...t.files.map(f => f.name),...Object.entries(t.settings)
-      .filter(([k,v]) => v !== "" && k !== "questions").map(([k,v]) => k.replaceAll("_"," ")+" · "+v)];
-    facts.append(...tags.map(tag => node("span",tag,"fact"))); article.append(facts);
-    const result = node("div",null,"result"), live = memory.get(t.id);
-    result.append(node("span",t.model,"speaker"));
-    if (t.error) { if (t.output) result.append(node("p",t.output)); result.append(node("p",t.error)); }
-    else if (t.mode === "systemone" && t.output) {
-      for (const [name,answer] of Object.entries(t.output)) {
-        const row = node("div",null,"answer"), question = t.settings.questions.find(q => q.name === name);
-        const probability = answer?.noul ?? (typeof answer === "number" && question?.type === "noul" ? answer : null);
-        const value = probability != null ? percent(probability) : answer?.choice ?? answer?.score?.toLocaleString(undefined,{maximumFractionDigits:2}) ??
-          (typeof answer === "object" ? JSON.stringify(answer) : String(answer));
-        row.append(node("span",question?.instructions || name),node("strong",value));
-        result.append(row);
-        if (typeof probability === "number") result.append(meter(probability,question?.instructions || name));
-        if (answer?.probabilities) {
-          const detail = node("details"); detail.append(node("summary","Distribution"));
-          for (const [option,p] of Object.entries(answer.probabilities)) {
-            const label = answer.legend?.[option] ?? option;
-            detail.append(node("span",label+" · "+percent(p)),meter(p,label));
-          }
-          result.append(detail);
-        }
-      }
-    } else if (t.mode === "embeddings" && t.output) {
-      for (const vector of t.output) {
-        const details = node("details"); details.append(node("summary",vector.length+" dimensions"),node("p",JSON.stringify(vector))); result.append(details);
-      }
-    } else if (live?.urls) {
-      const gallery = node("div",null,"gallery");
-      for (const [i,url] of live.urls.entries()) {
-        const item = node("div"), media = node(t.mode === "images" ? "img" : "audio"); media.src = url;
-        if (t.mode === "images") media.alt = t.prompt + " · " + (i+1); else { media.controls = true; media.preload = "metadata"; }
-        const link = node("a"); link.href = url; link.download = "mango-" + (i+1) + "." + live.ext; link.title = "Download output";
-        link.setAttribute("aria-label",link.title); link.append(glyph("download")); item.append(media,link); gallery.append(item);
-      }
-      result.append(gallery);
-    } else if (typeof t.output === "string" && t.output) result.append(node("p",t.output));
-    else if (t.complete && mediaMode(t.mode)) result.append(node("p","Output expired"));
-    else result.append(node("p",inFlight?.turn === t.id ? "Generating…" : "Interrupted · input saved."));
-    article.append(result); return article;
+function turnArticle(t) {
+  const article = node("article",null,"turn"), user = node("div",null,"turn-head");
+  article.id = "turn-" + t.id;
+  user.append(node("span","You","speaker"),button("Reuse input","refresh",() => {
+    current.model = t.model; current.settings = structuredClone(t.settings); files = [...t.files];
+    $("#prompt").value = t.prompt; modelControls(); renderOptions(); drawFiles(); $("#prompt").focus();
   }));
+  article.append(user,node("p",t.prompt));
+  const facts = node("div",null,"facts");
+  const tags = [...t.files.map(f => f.name),...Object.entries(t.settings)
+    .filter(([k,v]) => v !== "" && k !== "questions").map(([k,v]) => k.replaceAll("_"," ")+" · "+v)];
+  facts.append(...tags.map(tag => node("span",tag,"fact"))); article.append(facts);
+  article.append(turnResult(t));
+  return article;
+}
+function turnResult(t) {
+  const result = node("div",null,"result"), live = memory.get(t.id);
+  result.append(node("span",t.model,"speaker"));
+  if (t.mode === "chat") {
+    const reply = node("p",null,"reply"); reply.append(document.createTextNode(t.output || "")); result.append(reply);
+    if (t.error || !t.output) result.append(node("p",t.error || pendingLabel(t),"turn-status"));
+    return result;
+  }
+  if (t.error) { if (t.output) result.append(node("p",t.output)); result.append(node("p",t.error)); }
+  else if (t.mode === "systemone" && t.output) {
+    for (const [name,answer] of Object.entries(t.output)) {
+      const row = node("div",null,"answer"), question = t.settings.questions.find(q => q.name === name);
+      const probability = answer?.noul ?? (typeof answer === "number" && question?.type === "noul" ? answer : null);
+      const value = probability != null ? percent(probability) : answer?.choice ?? answer?.score?.toLocaleString(undefined,{maximumFractionDigits:2}) ??
+        (typeof answer === "object" ? JSON.stringify(answer) : String(answer));
+      row.append(node("span",question?.instructions || name),node("strong",value));
+      result.append(row);
+      if (typeof probability === "number") result.append(meter(probability,question?.instructions || name));
+      if (answer?.probabilities) {
+        const detail = node("details"); detail.append(node("summary","Distribution"));
+        for (const [option,p] of Object.entries(answer.probabilities)) {
+          const label = answer.legend?.[option] ?? option;
+          detail.append(node("span",label+" · "+percent(p)),meter(p,label));
+        }
+        result.append(detail);
+      }
+    }
+  } else if (t.mode === "embeddings" && t.output) {
+    for (const vector of t.output) {
+      const details = node("details"); details.append(node("summary",vector.length+" dimensions"),node("p",JSON.stringify(vector))); result.append(details);
+    }
+  } else if (live?.urls) {
+    const gallery = node("div",null,"gallery");
+    for (const [i,url] of live.urls.entries()) {
+      const item = node("div"), media = node(t.mode === "images" ? "img" : "audio"); media.src = url;
+      if (t.mode === "images") media.alt = t.prompt + " · " + (i+1); else { media.controls = true; media.preload = "metadata"; }
+      const link = node("a"); link.href = url; link.download = "mango-" + (i+1) + "." + live.ext; link.title = "Download output";
+      link.setAttribute("aria-label",link.title); link.append(glyph("download")); item.append(media,link); gallery.append(item);
+    }
+    result.append(gallery);
+  } else if (typeof t.output === "string" && t.output) result.append(node("p",t.output));
+  else if (t.complete && mediaMode(t.mode)) result.append(node("p","Output expired"));
+  else result.append(node("p",pendingLabel(t)));
+  return result;
+}
+function pendingLabel(t) {
+  return inFlight?.turn.id === t.id ? "Generating…" : "Interrupted · input saved.";
+}
+function updateResult(t) {
+  const result = document.getElementById("turn-" + t.id)?.querySelector(".result");
+  if (!result) return false;
+  const follow = nearBottom();
+  if (t.mode === "chat") {
+    const text = result.querySelector(".reply").firstChild;
+    if (t.output && t.output.length > text.length) text.appendData(t.output.slice(text.length));
+    const status = result.querySelector(".turn-status");
+    if (t.error && !status) result.append(node("p",t.error,"turn-status"));
+    else if (t.error) status.textContent = t.error;
+    else if (t.output) status?.remove();
+  } else result.replaceWith(turnResult(t));
+  if (follow) bottom();
+  return follow;
 }
 const dataUrl = blob => new Promise((resolve,reject) => {
   const reader = new FileReader(); reader.onload = () => resolve(reader.result);
@@ -339,8 +375,7 @@ async function streamChat(response, t) {
       for (const value of lines) line(value);
       if (chunk.done) { line(pending); break; }
       if (current.id === t.session && Date.now()-lastPaint > 100) {
-        const scroller = $("#scroll"), follow = scroller.scrollHeight-scroller.clientHeight-scroller.scrollTop < 100;
-        drawTurns(); if (follow) bottom(); lastPaint = Date.now();
+        updateResult(t); lastPaint = Date.now();
       }
     }
   } finally { await reader.cancel().catch(() => {}); }
@@ -379,7 +414,7 @@ async function submit(event) {
   if (s.mode === "chat" && !$("#effort").value) delete s.settings.reasoning_effort;
   const t = {id:uid(),session:s.id,at:s.at,mode:s.mode,model:s.model,prompt,files:[...files],settings:s.settings};
   const controller = new AbortController();
-  inFlight = {turn:t.id,controller}; $("#cancel").hidden = false; modelControls(); notice();
+  inFlight = {turn:t,controller}; modelControls(); notice();
   let saved = false;
   try {
     const body = await bodyFor(t,turns);
@@ -390,7 +425,9 @@ async function submit(event) {
     saved = true; sessions = [s,...sessions.filter(item => item.id !== s.id)];
     if (current.id === s.id) {
       current = {...s,settings:structuredClone(s.settings)}; $("#title").textContent = s.title; $("#remove").hidden = $("#rename").hidden = false;
-      files = []; $("#prompt").value = ""; renderOptions(); drawFiles(); turns.push(t); rail(); drawTurns(); bottom();
+      files = []; $("#prompt").value = ""; renderOptions(); drawFiles();
+      if (!turns.some(row => row.id === t.id)) { turns.push(t); $("#turns").append(turnArticle(t)); }
+      rail(); bottom();
     }
     const multipart = body instanceof FormData;
     const response = await apiFetch(endpoints[t.mode], {method:"POST",headers:multipart ? {} : {"Content-Type":"application/json"},
@@ -398,20 +435,21 @@ async function submit(event) {
     await receive(response,t); t.complete = true;
   } catch (error) {
     t.error = controller.signal.aborted ? "Generation stopped." : error.message;
-    notice(t.error);
+    if (current.id === s.id) notice(t.error);
   } finally {
     if (saved) {
       try { await write((ss,ts) => { const read = ss.get(s.id); read.onsuccess = () => { if (read.result) ts.put(t); }; }); }
       catch (error) { storageError(error); }
     }
-    inFlight = null; $("#cancel").hidden = true; modelControls();
+    inFlight = null; modelControls();
     if (current.id === s.id) {
-      turns = turns.map(row => row.id === t.id ? t : row); drawTurns();
-      if (t.complete && mediaMode(t.mode)) {
-        const gallery = $("#turns").lastElementChild?.querySelector(".gallery");
+      const follow = updateResult(t);
+      if (follow && t.complete && t.mode === "images") {
+        const gallery = document.getElementById("turn-" + t.id)?.querySelector(".gallery");
+        const top = $("#scroll").scrollTop;
         if (gallery) {
           await Promise.allSettled([...gallery.querySelectorAll("img")].map(img => img.decode()));
-          if (current.id === s.id) gallery.scrollIntoView({block:"nearest"});
+          if (gallery.isConnected && $("#scroll").scrollTop === top) bottom();
         }
       }
     }
@@ -512,6 +550,28 @@ async function boot() {
   $("#effort").onchange = () => { current.settings.reasoning_effort = $("#effort").value; };
   $("#adjust").onclick = () => { $("#options").hidden = !$("#options").hidden; $("#adjust").setAttribute("aria-expanded",String(!$("#options").hidden)); };
   $("#menu").onclick = () => $("#library").classList.toggle("open");
+  $("#latest").onclick = () => { bottom(); $("#scroll").focus({preventScroll:true}); };
+  $("#scroll").onkeydown = event => {
+    if (event.target !== event.currentTarget || event.shiftKey || event.altKey || event.metaKey || event.ctrlKey) return;
+    const scroll = event.currentTarget, page = Math.max(1,scroll.clientHeight - 32);
+    switch (event.key) {
+      case "Home": scroll.scrollTop = 0; break;
+      case "End": bottom(); break;
+      case "PageUp": scroll.scrollTop -= page; break;
+      case "PageDown": scroll.scrollTop += page; break;
+      default: return;
+    }
+    event.preventDefault();
+  };
+  const transcript = $("#scroll");
+  let atEnd = true;
+  const showLatest = () => { atEnd = nearBottom(); $("#latest").hidden = atEnd; };
+  transcript.addEventListener("scroll",showLatest,{passive:true});
+  const size = new ResizeObserver(entries => {
+    if (atEnd && entries.some(entry => entry.target === transcript)) bottom();
+    showLatest();
+  });
+  size.observe(transcript); size.observe($(".sheet"));
   document.addEventListener("pointerdown", e => { if (!e.target.closest("#library,#menu")) $("#library").classList.remove("open"); });
   document.addEventListener("keydown",e => { if (e.key === "Escape") $("#library").classList.remove("open"); });
   $(".composer").onsubmit = submit;

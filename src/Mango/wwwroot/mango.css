@@ -594,4 +594,15 @@ button[aria-pressed=true].quiet,.inventory-row[aria-pressed=true]{color:var(--gr
 #page-webchat{height:100%;display:flex;flex-direction:column}
 #page-webchat .webchat-actions{position:absolute;right:16px;top:12px}
 #page-webchat #chat-frame{flex:1;min-height:300px}
+#page-webchat #chat-host[hidden] ~ #chat-frame{min-height:0}
 #chat-host-status:empty{display:none}
+#page-webchat .webchat-actions{margin:0}
+@media(max-width:600px){
+  #main-content:has(#page-webchat:not([hidden])){padding:4px 0 0}
+  #main-content:has(#page-webchat:not([hidden])) .page-heading{margin:0 88px 4px 12px}
+  #page-webchat .webchat-actions{top:4px;right:8px}
+  #page-webchat #chat-frame{border-inline:0;border-radius:0}
+  #page-webchat #chat-host{margin-inline:8px}
+  body:has(#page-webchat:not([hidden])) .rail-status{padding-block:3px}
+  body:has(#page-webchat:not([hidden])) .primary-nav{padding-block:2px}
+}
