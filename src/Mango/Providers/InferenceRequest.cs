@@ -71,6 +71,7 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
     public InferenceOperation Operation => operation;
     public bool Submitted { get; private set; }
     public bool Settled { get; private set; }
+    public bool RejectedBeforeInference { get; private set; }
     public long Bytes { get; private set; }
     public InferenceShape Shape { get; private set; } = null!;
     private volatile RequestUsage usage = new();
@@ -295,6 +296,9 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
         // A pre-submission retry replaces the body prepared for the retired instance.
         outbound?.Dispose();
         outbound = null;
+        RejectedBeforeInference = false;
+        Submitted = false;
+        Settled = false;
         if (!deployment.Model.Operations.Contains(operation))
             throw new ProviderFailure(422, "This deployment does not support the requested inference operation.");
         var instance = deployment.Instance ?? throw new ProviderFailure(409, "The selected deployment is not loaded.");
@@ -333,6 +337,15 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
         var headers = Stopwatch.GetElapsedTime(send);
         if (!response.IsSuccessStatusCode)
             Settled = true;
+        if (response.StatusCode == System.Net.HttpStatusCode.Conflict && adapter.RejectsConflictsBeforeInference &&
+            response.Headers.TryGetValues("Mango-Inference-Admission", out var admission) &&
+            admission.SequenceEqual(["rejected"]))
+        {
+            // The generic contract rejects busy/retired instances before admission.
+            // A response confirms rejection; a lost connection never reaches here.
+            RejectedBeforeInference = true;
+            throw new ProviderFailure(409, ProviderAdapter.StateConflict, code: "generic_inference_rejected");
+        }
         if (!deployment.Yolo)
             await ProviderAdapter.RequireInferenceSuccessAsync(response, cancellation, operation == InferenceOperation.Chat);
         var eventStream = string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream",

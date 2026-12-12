@@ -9,6 +9,7 @@ internal sealed class LmStudioAdapter(HttpClient http, ProviderEndpoint endpoint
 {
     private bool Generic => Endpoint.Profile == ProviderProfile.Generic;
     public override bool TransparentInference => Generic;
+    public override bool RejectsConflictsBeforeInference => Generic;
     private readonly HashSet<string> deviceAwareKeys = new(StringComparer.Ordinal);
     private LmStudioDevices? deviceInventory;
 

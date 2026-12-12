@@ -596,8 +596,24 @@ internal sealed class ServingQueue : IAsyncDisposable
         try
         {
             var execution = await execute(work.Context, token);
-            if (execution.RetryBeforeSubmission && execution.Settled && !work.Payload.Submitted && !work.Context.Response.HasStarted)
+            if (execution.RetryBeforeSubmission && execution.Settled && (!work.Payload.Submitted || work.Payload.RejectedBeforeInference) && !work.Context.Response.HasStarted)
             {
+                if (work.Payload.RejectedBeforeInference)
+                {
+                    if (work.Ticket.TryOtherHost)
+                    {
+                        Finish(entry, Rejected(ProviderAdapter.StateConflict) with { Deferred = true });
+                        Wake();
+                        return;
+                    }
+                    try { await Task.Delay(TimeSpan.FromMilliseconds(125), clock, token); }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
+                        Finish(entry, Cancelled(work) with { State = AttemptState.Stopped });
+                        Wake();
+                        return;
+                    }
+                }
                 lock (sync)
                 {
                     if (ReferenceEquals(entry.Work, work) && entry.State.State == AttemptState.Running)

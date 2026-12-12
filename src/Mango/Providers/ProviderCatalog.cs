@@ -1035,12 +1035,13 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         {
             settled = await FinishExecutionAsync(model, adapter, reservation, !payload.Submitted || payload.Settled);
         }
-        var retry = settled && !payload.Submitted && !context.Response.HasStarted &&
-            failure?.Code == "generic_instance_retired";
+        var retry = settled && !context.Response.HasStarted &&
+            (!payload.Submitted && failure?.Code == "generic_instance_retired" || payload.RejectedBeforeInference);
         if (retry)
         {
-            // Release the old reservation before replacing its inventory. Nothing
-            // was submitted to inference; the queue retains its original deadline.
+            // Release the reservation before replacing inventory. Inference was
+            // either never submitted or explicitly rejected before acceptance.
+            // The queue retains its original deadline.
             try { await RefreshAsync(model.EndpointId, cancellation); }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         }

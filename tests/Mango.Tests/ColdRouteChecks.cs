@@ -24,6 +24,10 @@ internal static class ColdRouteChecks
         var calls = 0;
         var retiredDispatches = 0;
         var abortNext = false;
+        var rejectNext = false;
+        var rejectedCalls = 0;
+        var retireOnReject = false;
+        var typedRejection = true;
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
@@ -50,6 +54,14 @@ internal static class ColdRouteChecks
                 retiredDispatches++;
             Check(loaded && body.RootElement.GetProperty("model").GetString() == "actual-instance-" + loads,
                 "qualified cold request reaches the actual loaded provider instance");
+            if (rejectNext)
+            {
+                rejectNext = false;
+                rejectedCalls++;
+                if (typedRejection) context.Response.Headers["Mango-Inference-Admission"] = "rejected";
+                if (retireOnReject) loaded = false;
+                return Results.Conflict();
+            }
             calls++;
             if (abortNext)
             {
@@ -129,6 +141,24 @@ internal static class ColdRouteChecks
         Check(afterIdle.Response.StatusCode == 200 && loads == 2 && calls == 2 && retiredDispatches == 0 &&
             providers.View.Models.Single().Instance?.Id == "actual-instance-2",
             "the first request after real idle refreshes, reloads and dispatches exactly once");
+        rejectNext = true;
+        var recoveredConflict = Request();
+        await network.RouteAsync(InferenceOperation.Chat, recoveredConflict, deadline.Token);
+        Check(recoveredConflict.Response.StatusCode == 200 && rejectedCalls == 1 && calls == 3 && loads == 2,
+            "maintenance conflict keeps the healthy resident and accepts execution exactly once");
+        retireOnReject = true;
+        rejectNext = true;
+        await network.RouteAsync(InferenceOperation.Chat, Request(), deadline.Token);
+        Check(rejectedCalls == 2 && calls == 4 && loads == 3,
+            "retired conflict reloads once after healthy unchanged-instance conflict recovered without a load");
+        retireOnReject = false;
+        typedRejection = false;
+        rejectNext = true;
+        await Reject(409);
+        Check(calls == 4 && rejectedCalls == 3 && loads == 3,
+            "an untyped conflict never authorizes same-node admission replay");
+        typedRejection = true;
+        rejectNext = true;
         abortNext = true;
         try
         {
@@ -136,8 +166,8 @@ internal static class ColdRouteChecks
             throw new InvalidOperationException("Expected the submitted connection failure.");
         }
         catch (ProviderFailure error) when (error.Status is 502 or 503) { }
-        Check(calls == 3 && loads == 2 && retiredDispatches == 0,
-            "a connection lost after submission is never replayed as a stale-instance retry");
+        Check(rejectedCalls == 4 && calls == 5 && loads == 3 && retiredDispatches == 0,
+            "after a rejected attempt, a connection lost on accepted submission never inherits settlement or replays");
         loaded = false;
         await providers.RefreshAsync(endpoint.Id, default);
         var coldCatalogue = JsonSerializer.SerializeToElement(network.ModelList(null), PeerNetwork.Json);
@@ -150,7 +180,7 @@ internal static class ColdRouteChecks
         pressure = true;
         resources.ApplyObservation(Sample());
         await network.RouteAsync(InferenceOperation.Chat, Request(), deadline.Token);
-        Check(loads == 3 && calls == 4, "a sole cold load and inference reach the provider under tight headroom");
+        Check(loads == 4 && calls == 6, "a sole cold load and inference reach the provider under tight headroom");
     }
 
     private static void Check(bool condition, string description)

@@ -45,6 +45,7 @@ internal abstract class ProviderAdapter(HttpClient http, ProviderEndpoint endpoi
     }
 
     public virtual bool TransparentInference => false;
+    public virtual bool RejectsConflictsBeforeInference => false;
     public virtual bool ValidatesChatContext => false;
     protected virtual string InferenceQuery => "";
 

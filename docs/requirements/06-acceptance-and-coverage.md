@@ -113,3 +113,7 @@ The owner-requested interface repair adds UI-09–UI-12. The detailed scenarios 
 ## Served context persistence regression
 
 Synthetic providers must verify that first profiling and ordinary loads record actual served context; idle unload and restart retain matching observations; a subsequent load refreshes the limit and unknown loaded context clears the old observation. Provider version, deployment artifact, endpoint and effective Mango load configuration changes invalidate reuse. Saved observations include the native load configuration fingerprint and never use architectural maxima or benchmark qualification as served capacity. Cold pooled aliases publish known capacity; per-input capacity belongs to deployments supporting that input. Existing provider validation, idle release and ordinary cold routing remain in force. Idle checks use simulated time.
+
+## Generic inference conflict recovery
+
+A generic provider HTTP 409 with `Mango-Inference-Admission: rejected` confirms rejection before inference admission. A plain 409 must not authorize same-node admission recovery. Refresh authoritative inventory after settlement, try an eligible alternate before waiting, and retain the original attempt and deadline when retrying locally. Synthetic coverage must retire an instance between confirmation and admission, return 409, reload and verify exactly one accepted execution. A connection lost after submission, uncertain ownership or started client output must never use this recovery. Keep normal activity monitoring and active-model unload fences.

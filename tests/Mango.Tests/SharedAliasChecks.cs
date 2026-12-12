@@ -218,6 +218,9 @@ internal static partial class PeerChecks
             "the ingress sees the restarted worker's fresh eligible alias");
         await CheckSplit(small, "fresh requests after listener restart");
 
+        Check(Served(await Chat("maintenance admission conflict")) == largeId &&
+            await Started("maintenance admission conflict") == largeId,
+            "a generic pre-inference conflict prefers the idle alternate with exactly one accepted execution");
         async Task<HttpResponseMessage> OpenStream(string prompt, Host ingress)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, ingress.LocalAddress + "/v1/chat/completions");
@@ -364,6 +367,11 @@ internal static partial class PeerChecks
                 return Results.Json(new { usage = new { prompt_tokens = 32, completion_tokens = 128 }, timings = new { predicted_per_second = rate } });
             var content = body.RootElement.GetProperty("messages")[0].GetProperty("content");
             var text = content.ValueKind == JsonValueKind.String ? content.GetString()! : "vision";
+            if (!vision && text == "maintenance admission conflict")
+            {
+                web.Response.Headers["Mango-Inference-Admission"] = "rejected";
+                return Results.Conflict();
+            }
             Check(vision || content.ValueKind == JsonValueKind.String, "text-only fixture never receives an image");
             if (text == "fixture tool request")
                 Check(!vision && body.RootElement.GetProperty("tools").GetArrayLength() == 2 &&
