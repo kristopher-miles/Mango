@@ -2,6 +2,9 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using Mango.Providers;
+using Mango.Host;
+using Mango.Peers;
+using Mango.Resources;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -31,6 +34,7 @@ internal static class GenericProviderChecks
     public static async Task RunAsync(string root)
     {
         var directory = Directory.CreateDirectory(Path.Combine(root, "generic-provider")).FullName;
+        await CheckDecisionAsync(directory);
         await using var fixture = await StartFixtureAsync();
         await using var providers = new ProviderCatalog(directory);
         await providers.InitializeAsync();
@@ -105,13 +109,71 @@ internal static class GenericProviderChecks
         Console.WriteLine("Generic provider registration, load, swap, streaming and unload checks passed.");
     }
 
-    private static async Task<WebApplication> StartFixtureAsync()
+    private static async Task CheckDecisionAsync(string directory)
+    {
+        await using var fixture = await StartFixtureAsync(decision: true);
+        var decisionDirectory = Directory.CreateDirectory(Path.Combine(directory, "decision")).FullName;
+        var settings = new SnapshotFile<LocalSettings>(Path.Combine(decisionDirectory, "local-settings.json"), LocalSettings.Validate);
+        await settings.LoadAsync(new LocalSettings { Role = LocalRole.Contributor, BenchmarkPolicy = BenchmarkPolicy.Never });
+        const long GiB = 1024L * 1024 * 1024;
+        ResourceObservation Sample() => new(DateTimeOffset.UtcNow, 128 * GiB, 100 * GiB, 0, 0, [], "fixture", [], true, null);
+        using var resources = new ResourceProtection(decisionDirectory, settings, (_, _) => Sample(),
+            () => ((ulong)(128 * GiB), (ulong)(100 * GiB)));
+        await resources.InitializeAsync();
+        await using var providers = new ProviderCatalog(decisionDirectory, resources);
+        await providers.InitializeAsync();
+        await providers.ConfigureAsync(new(null, ProviderProfile.Generic, ProviderMode.Managed,
+            fixture.Urls.Single(), Token, false, null, null), default);
+        resources.ApplyObservation(Sample());
+        var model = providers.View.Models.Single();
+        Check(model.Model.Operations.SequenceEqual([InferenceOperation.SystemOne]) &&
+            model.Model.Outputs.SequenceEqual(["decisions"]) && model.Instance is null,
+            "unloaded Generic decision is discovered without chat capabilities");
+        var state = string.Concat(Enumerable.Repeat("A worker reads the queue and chooses an available task. ", 120));
+        var body = JsonSerializer.Serialize(new { model = "fixture-decision", state,
+            questions = new { allowed = new { type = "boolean", question = "May work proceed?" } } });
+        var context = new DefaultHttpContext();
+        context.Request.ContentType = "application/json";
+        context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes(body));
+        using var output = new MemoryStream();
+        context.Response.Body = output;
+        using var request = await providers.ReadInferenceAsync(InferenceOperation.SystemOne, context, default);
+        Check(request.Shape.PromptUnits > 6500 && request.Shape.OutputUnits == 128 &&
+            !request.Shape.FitsEstimatedContext(4096, null) &&
+            !request.Shape.OutputExceedsContext(LimitSource.Reported, 4096),
+            "decision UTF8 byte estimate above token context is an unverified fit");
+        Check(providers.Placement(request.Shape, model.Id) is not null,
+            "unloaded decision remains routable despite the byte estimate");
+        await providers.ManageAsync(model.Id, load: true, default);
+        model = providers.View.Models.Single();
+        Check(model.Context == 4096 && model.Instance?.Slots == 1 &&
+            providers.Placement(request.Shape, model.Id) is not null,
+            "loaded decision keeps the genuine context and exclusive slot and remains routable");
+        var execution = providers.TryStart(request, model.Id);
+        var result = await (execution.Execute ?? throw new InvalidOperationException(execution.Reason))(context, default);
+        using var response = JsonDocument.Parse(output.ToArray());
+        Check(result is { Settled: true, Failure: null } &&
+            response.RootElement.GetProperty("answers").GetProperty("allowed").GetProperty("value").GetBoolean(),
+            "native typed decision answers survive Generic forwarding");
+        await using var network = new PeerNetwork(Path.Combine(directory, "decision"), 0, providers, settings);
+        await network.InitializeAsync();
+        await providers.ManageAsync(model.Id, load: false, default);
+        context.Request.Body.Position = 0;
+        output.SetLength(0);
+        context.Items[typeof(InferenceAccess)] = new InferenceAccess(null, null, [], KeyPriority.Low, default);
+        await network.RouteAsync(InferenceOperation.SystemOne, context, default);
+        using var routed = JsonDocument.Parse(output.ToArray());
+        Check(routed.RootElement.GetProperty("answers").GetProperty("allowed").GetProperty("value").GetBoolean(),
+            "ingress candidate selection cold-loads a decision with an unverified byte-based context estimate");
+    }
+
+    private static async Task<WebApplication> StartFixtureAsync(bool decision = false)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
         var fixture = builder.Build();
-        string[] keys = ["sample-a", "sample-b"];
+        string[] keys = decision ? ["fixture-decision"] : ["sample-a", "sample-b"];
         var gate = new object();
         Loaded? loaded = null;
         var busy = false;
@@ -132,8 +194,8 @@ internal static class GenericProviderChecks
                     max_loaded_models = 1,
                     models = keys.Select(key => new
                     {
-                        key, type = "llm", capabilities = new { reasoning = new { allowed_options = new[] { "low", "high" } } },
-                        max_context_length = 8192, size_bytes = 1048576,
+                        key, type = decision ? "decision" : "llm", capabilities = new { reasoning = new { allowed_options = new[] { "low", "high" } } },
+                        max_context_length = decision ? 4096 : 8192, size_bytes = 1048576,
                         loaded_instances = loaded is { } current && current.Key == key
                             ? new[] { new { id = current.Id, busy, config = new { context_length = current.Context, parallel = 1 } } }
                             : []
@@ -154,7 +216,7 @@ internal static class GenericProviderChecks
                 if (loaded is not null)
                     return Results.Conflict();
                 loaded = new(key, $"{key}-{Guid.NewGuid():N}", context);
-                return Results.Json(new { type = "llm", instance_id = loaded.Id, status = "loaded",
+                return Results.Json(new { type = decision ? "decision" : "llm", instance_id = loaded.Id, status = "loaded",
                     load_config = new { context_length = context, parallel = 1 } });
             }
         });
@@ -204,6 +266,18 @@ internal static class GenericProviderChecks
             {
                 lock (gate)
                     busy = false;
+            }
+        });
+        fixture.MapPost("/v1/systemone", (JsonElement body) =>
+        {
+            lock (gate)
+            {
+                Check(decision && loaded is not null && body.Text("model") == loaded.Id,
+                    "decision resolves the genuine loaded instance");
+                Check(body.GetProperty("state").GetString() == string.Concat(Enumerable.Repeat("A worker reads the queue and chooses an available task. ", 120)) &&
+                    body.GetProperty("questions").GetProperty("allowed").GetProperty("type").GetString() == "boolean",
+                    "typed decision state and questions arrive unchanged");
+                return Results.Json(new { answers = new { allowed = new { value = true, probability = 0.9 } } });
             }
         });
         await fixture.StartAsync();

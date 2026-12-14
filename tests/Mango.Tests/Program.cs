@@ -37,6 +37,7 @@ if (args is ["--stream-termination-checks"])
 var directory = Directory.CreateTempSubdirectory("mango-check-").FullName;
 try
 {
+    if (args is ["--generic-provider-checks"]) { await GenericProviderChecks.RunAsync(directory); return; }
     if (args is ["--offline-route-checks"]) { await OfflineRouteChecks.RunAsync(directory); return; }
     if (args is ["--native-stop-crosscheck"])
     {

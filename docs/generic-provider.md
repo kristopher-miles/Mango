@@ -80,6 +80,14 @@ Mango accepts the provider model identifier or a user-set alias from the client 
 | `transcription` | `POST /v1/audio/transcriptions`. Accept a multipart `file` and `model` instance ID, plus supported language, response format, and timestamp options. Return the requested text or structured transcription. |
 | `speech` | `POST /v1/audio/speech`. Accept text `input`, a supported `voice`, and the requested `response_format`. Return the audio bytes with the matching content type. |
 
+A typed decision model uses `type: "decision"` and needs no chat, tool, or structured-output capability flag. This example advertises a text-only model with a 4096-token context.
+
+```json
+{"key":"sample-decision","type":"decision","input_modalities":["text"],"max_context_length":4096,"loaded_instances":[{"id":"sample-decision-load-1","busy":false,"config":{"context_length":4096,"parallel":1}}]}
+```
+
+Keep the installed row with `loaded_instances: []` while unloaded. Forward `state` and named `questions` to the native System One operation and preserve its typed `answers`. Enforce the model's state, question, option, and score limits at the provider. Generic inventory omits these operation-specific limits. Mango estimates prompt size from UTF-8 bytes. A request remains routable when that estimate exceeds the reported token context. The provider determines actual input capacity and returns an appropriate error without truncating the request or claiming a larger context.
+
 The three media types use the same inventory and lifecycle operations. Leave **Fallback served context** blank for them. The provider enforces its image and audio capacity. Give each independently loadable operation its own model key, even when two operations share weights.
 
 Chat models can report supported reasoning settings in `capabilities.reasoning.allowed_options` or `reasoning_efforts`. Mango exposes their common values in the corresponding public model row.
