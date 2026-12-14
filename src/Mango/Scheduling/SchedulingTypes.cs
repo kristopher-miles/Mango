@@ -50,6 +50,7 @@ internal sealed class IngressRequest(Guid id, DateTimeOffset arrived, DateTimeOf
     public string Alias { get; } = alias;
     public InferenceOperation Operation { get; } = operation;
     public List<AttemptTrace> Attempts { get; } = [];
+    public Guid? InferredParent { get; set; }
     public bool OutputStarted { get; set; }
     public string? Reason { get; set; }
 }

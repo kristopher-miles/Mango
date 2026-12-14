@@ -26,12 +26,16 @@ internal sealed class RouteMemory : IDisposable
         lock (sync)
         {
             entries.RemoveAll(entry => entry.Expires <= now);
-            return entries.Where(entry => entry.Identity == identity && entry.Operation == shape.Operation &&
+            var match = entries.Where(entry => entry.Identity == identity && entry.Operation == shape.Operation &&
                     string.Equals(entry.Alias, shape.Alias, StringComparison.OrdinalIgnoreCase) &&
                     (session is not null ? entry.Session == session : entry.Session is null &&
                         entry.Prefix is not null && prefixes.Contains(entry.Prefix)))
                 .OrderByDescending(entry => session is null ? Array.IndexOf(prefixes, entry.Prefix) : 0)
                 .ThenByDescending(entry => entry.Expires).FirstOrDefault();
+            // A replay can be a separate job, even when its entire prompt matches.
+            // Only a new turn extends an inferred conversation. Explicit sessions
+            // also work for clients that replace or compact the history.
+            return session is null && match is not null && match.Prefix == prefixes[^1] ? null : match;
         }
     }
 

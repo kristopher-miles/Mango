@@ -117,10 +117,23 @@ internal sealed class ServingQueue : IAsyncDisposable
     internal bool HasConflictingWork(ServingPlacement placement)
     {
         lock (sync)
-            return entries.Values.Any(entry => entry.Work is not null &&
-                (entry.Placement is { } pending
-                    ? providers.Conflicts(placement, pending)
-                    : entry.Work.Ticket.Deployment == placement.Model.Id));
+        {
+            var slots = placement.Endpoint.ExclusiveHost ? 1 : placement.Model.Instance?.Slots ?? 1;
+            foreach (var entry in entries.Values)
+            {
+                if (entry.Work is not { } work) continue;
+                if (work.Ticket.Deployment == placement.Model.Id)
+                {
+                    // Running work consumes one slot. A waiter already in line may
+                    // hold a reservation and must not be bypassed by a new arrival.
+                    if (entry.State.State != AttemptState.Running || --slots <= 0)
+                        return true;
+                }
+                else if (entry.Placement is { } pending && providers.Conflicts(placement, pending))
+                    return true;
+            }
+            return false;
+        }
     }
 
     public async Task<bool> DrainAsync(TimeSpan timeout, CancellationToken cancellation)

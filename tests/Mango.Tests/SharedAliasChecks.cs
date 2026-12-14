@@ -252,11 +252,12 @@ internal static partial class PeerChecks
         using var http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(18) };
         var calls = new ConcurrentDictionary<string, TaskCompletionSource<string>>(StringComparer.Ordinal);
         var holds = new ConcurrentDictionary<string, TaskCompletionSource>(StringComparer.Ordinal);
-        await using var slowProvider = await StartAliasProviderAsync(slowId, 200_000, false, "drawing", calls, holds, benchmarkRate: 33.5);
+        await using var slowProvider = await StartAliasProviderAsync(slowId, 200_000, false, "drawing", calls, holds,
+            benchmarkRate: 33.5, imageInput: true);
         var nativeBusy = false;
         var providerTime = new ProviderRecoveryChecks.MaintenanceClock();
         await using var fastProvider = await StartAliasProviderAsync(fastId, 262_144, false, "drawing", calls, holds,
-            benchmarkRate: 379.5, providerBusy: () => Volatile.Read(ref nativeBusy));
+            benchmarkRate: 379.5, providerBusy: () => Volatile.Read(ref nativeBusy), imageInput: true);
         await using var slow = await Host.StartAsync(Path.Combine(root, slowId), status, Port(address), benchmarkFixtures: true);
         await using var fast = await Host.StartAsync(Path.Combine(root, fastId), status, Port(address), benchmarkFixtures: true, providerTime: providerTime);
         var created = await Local(http, slow, "network/create", new { name = slowId, password = Password, benchmarkPolicy = BenchmarkPolicy.Never });
@@ -274,6 +275,10 @@ internal static partial class PeerChecks
         var started = calls.GetOrAdd("hold fastest worker", _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
         var history = Enumerable.Range(0, 40).Select(index => new { role = index % 2 == 0 ? "user" : "assistant", content = $"turn {index}" })
             .Append(new { role = "tool", content = "tool result for this exchange" }).ToArray();
+        var data = "data:image/png;base64," + new string('A', 4 * 1024 * 1024);
+        object Screenshot(string url) => new { role = "user", content = new[] { new { type = "image_url", image_url = new { url } } } };
+        var opening = new { role = "user", content = "inspect this screen" };
+        var repeat = new { role = "user", content = "repeatable independent input" };
         Task<string> contextOnly;
         try
         {
@@ -281,6 +286,8 @@ internal static partial class PeerChecks
             Check(await Chat([new { role = "user", content = "session on slower worker" }], "agent") == slowId,
                 "an independent exchange uses the idle worker while the faster worker is busy");
             Check(await Chat(history) == slowId, "a long agent exchange can start on the slower worker");
+            Check(await Chat([opening, Screenshot(data)]) == slowId, "a large image exchange starts on the idle worker");
+            Check(await Chat([repeat]) == slowId, "a repeated job can first run on the idle worker");
             contextOnly = Chat([new { role = "user", content = new string('x', 210_000) }]);
             await Eventually(() => JsonSerializer.SerializeToElement(fast.Network.SchedulingView(), Json).GetProperty("serving")
                 .EnumerateArray().Any(entry => entry.GetProperty("reason").GetString() == "Reserved for the next safe start on this host."),
@@ -293,10 +300,57 @@ internal static partial class PeerChecks
             "an explicit warm session stays on the slower loaded instance without a cache benchmark");
         Check(await Chat([..history, new { role = "user", content = "follow-up after the tool result" }]) == slowId,
             "matching long tool history stays on the same loaded instance");
+        Check(await Chat([repeat]) == fastId, "replaying an identical prompt without a session is a fresh job");
+        var next = new { role = "tool", content = "screenshot inspected" };
+        Check(await Chat([new { content = opening.content, role = "user" }, Screenshot(data), next]) == slowId,
+            "a tool follow-up retains a large image prefix despite JSON property order and an idle faster worker");
+        Check(await Chat([opening, Screenshot(data[..^4] + "BBBB"), next]) == fastId,
+            "changing the end of the image makes an independent request");
         Check(await Chat([new { role = "user", content = "context only fast can serve" }], "agent", 210_000) == fastId,
             "a known context constraint takes precedence over warmth");
         Check(await Chat([new { role = "user", content = "independent again" }]) == fastId,
             "unrelated calls with the same credential return to the fastest idle worker");
+
+        // Both slots are occupied. Neither deployment reports a per-image token bound.
+        // A larger context window must not attract the whole queue.
+        Task<string> ImageJob(string name) => Chat([new { role = "user", content = name }, Screenshot("data:image/png;base64,AAAA")]);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        holds["first image"] = holds["second image"] = release;
+        var first = ImageJob("first image");
+        await Eventually(() => calls.ContainsKey("first image"), "the first image request starts");
+        var second = ImageJob("second image");
+        Task<string>[] queued;
+        try
+        {
+            await Eventually(() => calls.ContainsKey("second image"), "the second image request starts independently");
+            queued = [ImageJob("third image"), ImageJob("fourth image")];
+            int Waiting(Host host) => JsonSerializer.SerializeToElement(host.Network.SchedulingView(), Json).GetProperty("waiting").GetInt32();
+            await Eventually(() => Waiting(slow) + Waiting(fast) == 2, "both additional requests reach the queues");
+            Check(Waiting(slow) == 1 && Waiting(fast) == 1, "independent image work is spread across occupied slots");
+        }
+        finally { release.TrySetResult(); }
+        Check(await first != await second && await queued[0] != await queued[1], "each worker completes two requests");
+
+        var seed = new { role = "user", content = "shared agent history" };
+        var left = new { role = "tool", content = "left result" };
+        var right = new { role = "tool", content = "right result" };
+        Check(await Chat([seed]) == fastId, "a new agent starts on the fastest free worker");
+        var branches = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        holds[seed.content] = branches;
+        var leftJob = Chat([seed, left]);
+        Task<string> rightJob;
+        int Running(Host host) => JsonSerializer.SerializeToElement(host.Network.SchedulingView(), Json).GetProperty("running").GetInt32();
+        try
+        {
+            await Eventually(() => Running(fast) == 1, "the first continuation starts on its warm worker");
+            rightJob = Chat([seed, right]);
+            await Eventually(() => Running(slow) == 1 && Running(fast) == 1,
+                "a second agent branching from the same prefix uses the open node");
+        }
+        finally { branches.TrySetResult(); }
+        Check(await leftJob == fastId && await rightJob == slowId, "the concurrent branches finish on separate workers");
+        Check(await Chat([seed, right, next]) == slowId && await Chat([seed, left, next]) == fastId,
+            "both branches retain their respective workers as their histories grow");
 
         var fastNode = fast.Network.Snapshot.Self!.Id;
         bool ReportsBusy(bool busy) => slow.Network.Snapshot.Records.Catalogs.Any(catalog => catalog.Node == fastNode &&
@@ -342,7 +396,8 @@ internal static partial class PeerChecks
 
     private static async Task<WebApplication> StartAliasProviderAsync(string native, int context, bool vision, string image,
         ConcurrentDictionary<string, TaskCompletionSource<string>> calls, ConcurrentDictionary<string, TaskCompletionSource> holds,
-        string? instanceId = null, Func<string, object?>? usage = null, double? benchmarkRate = null, Func<bool>? providerBusy = null)
+        string? instanceId = null, Func<string, object?>? usage = null, double? benchmarkRate = null, Func<bool>? providerBusy = null,
+        bool imageInput = false)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -357,7 +412,7 @@ internal static partial class PeerChecks
         };
         app.MapGet("/api/v1/models", () => new { models = vision
             ? new[] { Row(native, "llm", ["text", "image"]), Row(image, "image", ["text"]) }
-            : new[] { Row(native, "llm", ["text"]) } });
+            : new[] { Row(native, "llm", imageInput ? ["text", "image"] : ["text"]) } });
         app.MapPost("/v1/chat/completions", async (HttpContext web) =>
         {
             using var body = await JsonDocument.ParseAsync(web.Request.Body, cancellationToken: web.RequestAborted);

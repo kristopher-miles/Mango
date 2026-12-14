@@ -101,10 +101,16 @@ internal static class SchedulingChecks
 
         var age = DateTimeOffset.UtcNow;
         var recent = await Work("recent", "small", arrived: age);
+        var placement = one.Placement(recent.Payload.Shape, "small")!;
+        var parallel = placement with { Model = placement.Model with { Model = placement.Model.Model with
+            { Instances = [placement.Model.Instance! with { Slots = 2 }] } } };
+        Check(first.HasConflictingWork(placement) && !first.HasConflictingWork(parallel),
+            "probes count running requests against actual slots instead of marking the entire deployment busy");
         var rerouted = await Work("rerouted", "small", arrived: age.AddSeconds(-1));
         var recentTask = first.SubmitAsync(recent, default);
         var reroutedTask = first.SubmitAsync(rerouted, default);
         Check(first.Counts.Waiting == 2, "both racing admissions wait behind one occupied slot");
+        Check(first.HasConflictingWork(parallel), "queued work retains its place even if a new probe sees extra slots");
         one.Release("one");
         await one.Started("rerouted");
         Check(!one.DidStart("recent"), "FIFO retains the original ingress age across attempts");

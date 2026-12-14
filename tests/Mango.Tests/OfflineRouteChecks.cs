@@ -48,6 +48,10 @@ internal static class OfflineRouteChecks
                 new(alias, revision, "ready alias", LocalRole.Contributor, [aliasModel], SchedulingEpoch: epoch)] };
         Field("snapshot", new PeerSnapshot(network.Snapshot.Disk with { Records = records }, network.Snapshot.Token));
         var offline = true;
+        string? aliasInstance = null;
+        var aliasBusy = false;
+        var delayAlias = false;
+        var warmWait = 0;
         var ineligible = false;
         var busy = false;
         var dropsBeforeBody = false;
@@ -80,7 +84,8 @@ internal static class OfflineRouteChecks
                     options: PeerNetwork.Json);
             }
             else if (path.EndsWith("/eligible"))
-                response.Content = JsonContent.Create(new PlacementCheckReply(node != exact || !ineligible, Busy: node == exact && busy,
+                response.Content = JsonContent.Create(new PlacementCheckReply(node != exact || !ineligible, Busy: node == exact ? busy : aliasBusy,
+                    Loaded: node == alias && aliasInstance is not null, PlacementEpoch: node == alias ? aliasInstance : null,
                     Reason: node == exact && ineligible ? "The fixture refused this request's structured response." : null),
                     options: PeerNetwork.Json);
             else if (path.EndsWith("/control"))
@@ -96,6 +101,12 @@ internal static class OfflineRouteChecks
                 executions.Add(node);
                 using var ticket = JsonDocument.Parse(Convert.FromBase64String(request.Headers.GetValues("Mango-Attempt").Single()));
                 var fields = ticket.RootElement;
+                warmWait = fields.GetProperty("preferMilliseconds").GetInt32();
+                if (node == alias && aliasInstance is not null)
+                {
+                    response.Headers.Add("Mango-Placement", aliasInstance);
+                    if (delayAlias) clock.Advance(TimeSpan.FromSeconds(20));
+                }
                 forwarded.Add((fields.GetProperty("request").GetGuid(), fields.GetProperty("ageMilliseconds").GetInt32(),
                     fields.GetProperty("remainingMilliseconds").GetInt32()));
                 if (node == exact && failedLoad)
@@ -117,10 +128,11 @@ internal static class OfflineRouteChecks
             else response.StatusCode = HttpStatusCode.NoContent;
             return response;
         };
-        async Task<LogRouting?> Chat()
+        async Task<LogRouting?> Chat(string? session = null, Guid? key = null)
         {
             var context = new DefaultHttpContext();
-            context.Items[typeof(InferenceAccess)] = new InferenceAccess(null, null, [], KeyPriority.Normal, default);
+            context.Items[typeof(InferenceAccess)] = new InferenceAccess(key, null, [InferenceScope.Chat], KeyPriority.Normal, default);
+            if (session is not null) context.Request.Headers["Mango-Session"] = session;
             context.Request.ContentType = "application/json";
             context.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes("{\"model\":\"" + name + "\",\"messages\":[{\"role\":\"user\",\"content\":\"fixture\"}]}"));
             context.Response.Body = new MemoryStream();
@@ -228,6 +240,35 @@ internal static class OfflineRouteChecks
         await network.OfferReturningPeerUpdateAsync(alias);
         Check(offers.SequenceEqual([new UpdateOffer("0.0.49"), new UpdateOffer("0.0.49", 15)]),
             "returning compatible peers receive one verification and queue offer per retry window");
+        network.ObserveRelease(alias, network.Release.Wire);
+        Field("snapshot", new PeerSnapshot(network.Snapshot.Disk with { Records = records }, network.Snapshot.Token));
+        typeof(PeerNetwork).GetMethod("RecordContact", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(network, [exact, true, null]);
+        clock.Advance(TimeSpan.FromMinutes(6));
+        aliasInstance = Guid.NewGuid().ToString("N");
+        var agentKey = Guid.NewGuid();
+        busy = delayAlias = true;
+        for (var turn = 0; turn < 3; turn++) await Chat("agent", agentKey);
+        Check(executions.TakeLast(3).All(node => node == alias), "a busy native match allows an exchange on the alias");
+        busy = delayAlias = false;
+        await Chat("agent", Guid.NewGuid());
+        Check(executions.Last() == exact, "another key with the same session name starts independently");
+        aliasBusy = true;
+        await Chat("agent", agentKey);
+        Check(executions.Last() == alias && warmWait == 5000,
+            "a warm alias gets a bounded wait even after long turns and native recovery");
+        aliasBusy = false;
+        await Chat("agent", agentKey);
+        Check(executions.Last() == alias, "the original loaded alias retains the session ahead of the native match");
+        clock.Advance(TimeSpan.FromMinutes(5));
+        await Chat("agent", agentKey);
+        Check(executions.Last() == exact, "the cache preference expires five minutes after the last completion");
+        busy = true;
+        await Chat("reload", agentKey);
+        aliasInstance = Guid.NewGuid().ToString("N");
+        busy = false;
+        await Chat("reload", agentKey);
+        Check(executions.TakeLast(2).SequenceEqual([alias, exact]), "a replaced instance does not inherit cache affinity");
         Console.WriteLine("Offline exact/alias, recovery, eligibility, single-owner routing and reconnect update checks passed.");
     }
     private static void Check(bool value, string reason) { if (!value) throw new InvalidOperationException(reason); }

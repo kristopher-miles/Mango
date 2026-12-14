@@ -3,6 +3,8 @@ using System.Buffers.Binary;
 using System.Buffers.Text;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
@@ -91,24 +93,73 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
 
     public string[] Prefixes()
     {
-        if (operation != InferenceOperation.Chat || Bytes > 4 * 1024 * 1024 || json?["messages"] is not JsonArray messages)
+        if (operation != InferenceOperation.Chat || json?["messages"] is not JsonArray messages)
             return [];
-        var prefix = ProviderIdentity.Hash(json["tools"]?.ToJsonString(), json["tool_choice"]?.ToJsonString(),
-            json["response_format"]?.ToJsonString(), json["reasoning_effort"]?.ToJsonString(),
-            json["chat_template_kwargs"]?.ToJsonString());
+        using var prefix = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        Append(json["tools"]);
+        Append(json["tool_choice"]);
+        Append(json["response_format"]);
+        Append(json["reasoning_effort"]);
+        Append(json["chat_template_kwargs"]);
         const int maxPrefixes = 64;
         var hashes = new Queue<string>(maxPrefixes);
         foreach (var message in messages)
         {
-            prefix = ProviderIdentity.Hash(prefix, message?.ToJsonString());
-            if (String(message?["role"]) is "user" or "tool" or "function")
+            Append(message);
+            if (message is JsonObject row && String(row["role"]) is "user" or "tool" or "function")
             {
                 if (hashes.Count == maxPrefixes)
                     hashes.Dequeue();
-                hashes.Enqueue(prefix);
+                hashes.Enqueue(Convert.ToHexString(prefix.GetCurrentHash()));
             }
         }
         return hashes.ToArray();
+
+        // Hash the tree in place. Object order can change between turns and a single
+        // inline image can be larger than the rest of the conversation combined.
+        void Append(JsonNode? node)
+        {
+            prefix.AppendData([(byte)(node?.GetValueKind() ?? JsonValueKind.Null)]);
+            switch (node)
+            {
+                case JsonObject obj:
+                    Length(obj.Count);
+                    foreach (var (key, value) in obj.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+                    {
+                        Length(key.Length);
+                        prefix.AppendData(MemoryMarshal.AsBytes(key.AsSpan()));
+                        Append(value);
+                    }
+                    break;
+                case JsonArray array:
+                    Length(array.Count);
+                    foreach (var value in array) Append(value);
+                    break;
+                case JsonValue scalar:
+                    if (scalar.TryGetValue<JsonElement>(out var element))
+                    {
+                        var raw = JsonMarshal.GetRawUtf8Value(element);
+                        if (element.ValueKind != JsonValueKind.String || !raw.Contains((byte)'\\'))
+                        {
+                            if (element.ValueKind == JsonValueKind.String) raw = raw[1..^1];
+                            Length(raw.Length);
+                            prefix.AppendData(raw);
+                            break;
+                        }
+                    }
+                    var bytes = Encoding.UTF8.GetBytes(String(scalar) ?? scalar.ToJsonString());
+                    Length(bytes.Length);
+                    prefix.AppendData(bytes);
+                    break;
+            }
+        }
+
+        void Length(int value)
+        {
+            Span<byte> size = stackalloc byte[sizeof(int)];
+            BinaryPrimitives.WriteInt32LittleEndian(size, value);
+            prefix.AppendData(size);
+        }
     }
 
     private static Workload ImageDemand(JsonObject payload)

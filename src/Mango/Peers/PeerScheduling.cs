@@ -198,7 +198,6 @@ internal sealed partial class PeerNetwork
         if (session.Length > 256)
             throw new ProviderFailure(400, "Mango-Session may contain up to 256 characters.");
         session = session.Length == 0 ? null : ProviderIdentity.Hash(session);
-        var prefixes = session is null ? payload.Prefixes() : [];
         var identity = access.KeyId ?? Guid.Empty;
         var item = new IngressRequest(log?.Id ?? Guid.NewGuid(), arrived, arrived + limit, access, source, payload.Alias, operation, payload);
         payload.TrackUsage(() => clock.GetElapsedTime(age).TotalMilliseconds, SignalRequests);
@@ -233,13 +232,14 @@ internal sealed partial class PeerNetwork
         using var routeBudget = CancellationTokenSource.CreateLinkedTokenSource(cancellation, routeTimeout.Token);
         try
         {
-            var hint = affinity.Find(identity, payload.Shape, session, prefixes, arrived);
+            var prefixes = session is null ? payload.Prefixes() : [];
             var tried = new HashSet<(Guid Node, string Deployment)>();
             var unreachable = new Dictionary<Guid, (Uri[] Origins, string Epoch)>();
             List<ContextRejection>? contextRejections = null;
             (Guid Node, string Deployment)? deferred = null;
             var attemptCount = 0;
             var choices = await ObserveRouteChoicesAsync(payload.Shape, access.KeyId, routeBudget.Token, routingLog);
+            var hint = affinity.Find(identity, payload.Shape, session, prefixes, clock.GetUtcNow());
             var searched = false;
             AttemptReply? last = null;
             Guid? suggested = null;
@@ -247,8 +247,8 @@ internal sealed partial class PeerNetwork
             {
                 cancellation.ThrowIfCancellationRequested();
                 var attempt = Guid.NewGuid();
-                var choice = Choose(choices, tried, unreachable, hint, suggested, item, attempt, limit - clock.GetElapsedTime(age),
-                    routingLog, out var warm);
+                var choice = Choose(choices, tried, unreachable, hint, suggested, item, attempt,
+                    routingLog, out var warm, out var tryOtherHost);
                 if (choice is null)
                 {
                     if (!searched && last is not { Status: < 500 and not 409 and not 422 } && Ready && IsMember)
@@ -283,9 +283,6 @@ internal sealed partial class PeerNetwork
                 var remaining = limit - elapsed;
                 var here = Snapshot.Self?.Id ?? Guid.Empty;
                 var origins = InferenceOrigins(choice.Node).ToArray();
-                var tryOtherHost = choices.Any(other => other.Node != choice.Node && ReachableForRouting(other.Node) &&
-                    !unreachable.ContainsKey(other.Node) && !tried.Contains((other.Node, other.Deployment)) &&
-                    !other.ContextTooSmall && !other.Busy && !other.Displaces);
                 routingLog?.Add("Submitted", tryOtherHost ? "Another host is eligible to start without waiting or swapping."
                     : "No other host was confirmed ready to start immediately.", choice.Node, RouteNodeName(choice.Node), choice.Deployment);
                 var ticket = new AttemptTicket(item.Id, attempt, access.KeyId, choice.Deployment,
@@ -356,10 +353,12 @@ internal sealed partial class PeerNetwork
                         if (result.State == AttemptState.Completed)
                         {
                             use.Failures = 0;
+                            use.AvoidUntil = default;
                             var measured = result.Timing?.Elapsed.TotalMilliseconds ?? clock.GetElapsedTime(started).TotalMilliseconds;
                             use.RuntimeMs = use.RuntimeMs is { } prior ? (prior * 3 + measured) / 4 : measured;
                         }
-                        if (result.Retryable)
+                        // A context or feature refusal is specific to this request.
+                        if (result.Retryable && result.Status != 422)
                         {
                             use.Failures = Math.Min(5, use.Failures + 1);
                             use.AvoidUntil = clock.GetUtcNow().AddMilliseconds((result.LoadFailed ? 5000 : 125) << use.Failures);
@@ -466,9 +465,10 @@ internal sealed partial class PeerNetwork
 
     private PlacementChoice? Choose(PlacementChoice[] choices, HashSet<(Guid, string)> tried,
         Dictionary<Guid, (Uri[] Origins, string Epoch)> unreachable, RouteAffinity? hint, Guid? suggested, IngressRequest request,
-        Guid attempt, TimeSpan remaining, RoutingLog? routingLog, out bool warm)
+        Guid attempt, RoutingLog? routingLog, out bool warm, out bool tryOtherHost)
     {
         warm = false;
+        tryOtherHost = false;
         var now = clock.GetUtcNow();
         var selected = providers.View.Selected;
         var here = Snapshot.Self?.Id ?? Guid.Empty;
@@ -487,20 +487,26 @@ internal sealed partial class PeerNetwork
             {
                 var use = hostUse.GetValueOrDefault((item.Node, item.Deployment));
                 var inFlight = use?.Active ?? 0;
-                var concurrent = Math.Max(item.Busy ? 1 : 0, inFlight - item.Slots + 1);
-                var wait = concurrent * Math.Max(1, use?.RuntimeMs ?? 1000);
+                // Probes can race each other. Count placements already claimed by this
+                // ingress under the same lock as the next claim, without double counting
+                // a busy probe that may already include one of those requests.
+                var depth = Math.Max(item.Busy ? 1 : 0, inFlight / Math.Max(1, item.Slots));
+                var wait = depth * Math.Max(1, use?.RuntimeMs ?? 1000);
                 if (use?.AvoidUntil > now)
                     wait += (use.AvoidUntil - now).TotalMilliseconds;
-                return (Placement: item, Wait: wait, NodeBusy: item.NodeBusy ||
+                return (Placement: item, Depth: depth, RecentFailure: use?.AvoidUntil > now, Wait: wait, NodeBusy: item.NodeBusy ||
                     hostUse.Any(entry => entry.Key.Item1 == item.Node && entry.Value.Active > 0),
                     Cost: wait + (item.Loaded ? 0 : 1000) + (item.PromptMilliseconds ?? 0));
-            }).OrderBy(item => item.Placement.ContextTooSmall).ThenBy(item => item.Placement.Displaces || item.Wait > 0)
-                .ThenBy(item => item.Placement.Displaces).ThenBy(item => item.Wait > 0)
+            }).OrderBy(item => item.Placement.ContextTooSmall).ThenBy(item => item.Placement.Displaces || item.Depth > 0)
+                .ThenBy(item => item.Placement.Displaces).ThenBy(item => item.Depth > 0)
+                .ThenBy(item => item.RecentFailure)
                 .ThenByDescending(item => item.Placement.VerifiedFit)
+                .ThenBy(item => item.Depth)
+                .ThenBy(item => item.Depth > 0 ? item.Wait : 0)
+                .ThenBy(item => item.Depth == 0 && item.NodeBusy)
                 .ThenByDescending(item => item.Placement.Exact)
                 .ThenByDescending(item => item.Placement.VerifiedFit ? null : item.Placement.Context)
-                .ThenBy(item => item.Wait == 0 && item.NodeBusy)
-                .ThenByDescending(item => item.Wait == 0 ? item.Placement.GenerationTokensPerSecond : null)
+                .ThenByDescending(item => item.Depth == 0 ? item.Placement.GenerationTokensPerSecond : null)
                 .ThenBy(item => item.Cost)
                 .ThenByDescending(item => item.Placement.Deployment == selected).ThenByDescending(item => item.Placement.Node == here)
                 .ThenBy(item => HashCode.Combine(here, item.Placement.Node))
@@ -510,21 +516,30 @@ internal sealed partial class PeerNetwork
                 {
                     var item = available[index];
                     var placement = item.Placement;
-                    var recentFailure = hostUse.GetValueOrDefault((placement.Node, placement.Deployment))?.AvoidUntil > now;
                     var speed = placement.GenerationTokensPerSecond is { } rate
                         ? FormattableString.Invariant($", {rate:F1} tok/s") : "";
                     var reason = FormattableString.Invariant(
-                        $"Rank {index + 1}: {(placement.Exact ? "native name" : "alias")}, {(placement.Loaded ? "loaded" : "cold")}, {placement.Slots} slot(s), wait {item.Wait:F0} ms, score {item.Cost:F0}, {(item.NodeBusy ? "host active" : "host idle")}, {(placement.Displaces ? "swap" : "no swap")}, {(placement.ContextTooSmall ? "context too small" : placement.VerifiedFit ? "estimated fit" : "fit unverified")}{speed}{(recentFailure ? ", recent failure" : "")}.");
+                        $"Rank {index + 1}: {(placement.Exact ? "native name" : "alias")}, {(placement.Loaded ? "loaded" : "cold")}, {placement.Slots} slot(s), depth {item.Depth}, wait {item.Wait:F0} ms, score {item.Cost:F0}, {(item.NodeBusy ? "host active" : "host idle")}, {(placement.Displaces ? "swap" : "no swap")}, {(placement.ContextTooSmall ? "context too small" : placement.VerifiedFit ? "estimated fit" : "fit unverified")}{speed}{(item.RecentFailure ? ", recent failure" : "")}.");
                     routingLog.Add("Ranked", reason, placement.Node, RouteNodeName(placement.Node), placement.Deployment);
                 }
             if (available.Length == 0)
                 return null;
             var best = available[0];
+            // Concurrent branches can share the same completed transcript. Only one
+            // inherits its cache preference unless the client identifies the session.
+            if (hint is { Session: null } && ingress.Values.Any(other => other != request && other.InferredParent == hint.Request))
+            {
+                routingLog?.Add("Affinity", "Another request is continuing this history. Routing this branch independently.");
+                hint = null;
+            }
+            request.InferredParent = hint is { Session: null } ? hint.Request : null;
+            // The serving queue bounds the actual warm wait. A previous slow turn's
+            // total runtime does not tell us how soon this slot will be free.
             if (hint is { Advice: null, Placement.Epoch: { } epoch } && available.FirstOrDefault(item => item.Placement.Node == hint.Placement.Node &&
-                item.Placement.Deployment == hint.Placement.Deployment && item.Placement.Loaded && item.Placement.Epoch == epoch) is { Placement: not null } cached &&
-                !cached.Placement.ContextTooSmall && !cached.Placement.Displaces &&
-                (cached.Placement.Exact || !best.Placement.Exact) && ComparableRoute(cached.Placement, best.Placement) &&
-                (cached.Wait == 0 || cached.Wait < Math.Min(WarmWaitMilliseconds, remaining.TotalMilliseconds / 2)))
+                item.Placement.Deployment == hint.Placement.Deployment && item.Placement.Loaded && item.Placement.Epoch == epoch &&
+                item.Placement.ServingEpoch == hint.Placement.ServingEpoch) is { Placement: not null } cached &&
+                !cached.RecentFailure && !cached.Placement.ContextTooSmall && !cached.Placement.Displaces &&
+                ComparableRoute(cached.Placement, best.Placement))
             {
                 best = cached;
                 warm = true;
@@ -533,7 +548,11 @@ internal sealed partial class PeerNetwork
                 ComparableRoute(recommended.Placement, best.Placement) && recommended.Wait < best.Wait)
                 best = recommended;
             var choice = best.Placement;
-            routingLog?.Add("Selected", warm ? "Preferred the still-loaded worker from this conversation."
+            tryOtherHost = available.Any(other => other.Placement.Node != choice.Node && other.Depth == 0 &&
+                !other.Placement.ContextTooSmall && !other.Placement.Displaces);
+            routingLog?.Add("Selected", warm ? hint!.Session is null
+                ? "Preferred the still-loaded worker for the matching conversation history."
+                : "Preferred the still-loaded worker for this explicit session."
                 : best.Placement != available[0].Placement ? "Preferred the serving node's recommendation because it had a shorter wait."
                 : "Chose the highest-ranked viable placement.", choice.Node, RouteNodeName(choice.Node), choice.Deployment);
             if (hostUse.Count >= 4096)
