@@ -43,6 +43,7 @@ internal static class SchedulingChecks
         var result = await pending.WaitAsync(Timeout);
         Check(result.Status == 504 && backend.Releases("retired past deadline") == 1 && !work.Payload.Submitted,
             "retired instance retry preserves the original admission deadline and never submits expired work");
+        Check(queue.Counts == (0, 0), "a retry returned to the queue releases its running slot");
     }
 
     private static async Task ColdUnsupportedMediaAsync()
@@ -98,6 +99,8 @@ internal static class SchedulingChecks
         var separate = await Submit(first, "separate", "independent");
         await Task.WhenAll(one.Started("one"), two.Started("two"), one.Started("separate"));
         Check(first.Counts == (0, 2) && second.Counts == (0, 1), "same key on separate hosts and resource sets");
+        Check(first.SamplePeakSlotUsage() == 1 && second.SamplePeakSlotUsage() == 0.5,
+            "each host samples only its own running work");
 
         var age = DateTimeOffset.UtcNow;
         var recent = await Work("recent", "small", arrived: age);
@@ -110,6 +113,7 @@ internal static class SchedulingChecks
         var recentTask = first.SubmitAsync(recent, default);
         var reroutedTask = first.SubmitAsync(rerouted, default);
         Check(first.Counts.Waiting == 2, "both racing admissions wait behind one occupied slot");
+        Check(first.SamplePeakSlotUsage() == 1, "sustained full load remains visible across samples");
         Check(first.HasConflictingWork(parallel), "queued work retains its place even if a new probe sees extra slots");
         one.Release("one");
         await one.Started("rerouted");
@@ -121,6 +125,15 @@ internal static class SchedulingChecks
         two.Release("two");
         Check((await Task.WhenAll(r1, r2, separate, recentTask, reroutedTask).WaitAsync(Timeout))
             .All(item => item.State == AttemptState.Completed), "independent and FIFO work completes once");
+        Check(first.Counts == (0, 0) && first.SamplePeakSlotUsage() == 1 && first.SamplePeakSlotUsage() == 0,
+            "the last interval retains its peak and the next empty interval clears it");
+        var burst = await Submit(first, "short", "small");
+        await one.Started("short");
+        one.Release("short");
+        await burst.WaitAsync(Timeout);
+        one.ServingSlots = 1;
+        Check(first.SamplePeakSlotUsage() == 0.5 && first.SamplePeakSlotUsage() == 0,
+            "a short request retains its share of capacity even if the inventory subsequently changes");
     }
 
     private static async Task PriorityAsync()
@@ -282,6 +295,8 @@ internal static class SchedulingChecks
         await disconnect.CancelAsync();
         Check((await active.WaitAsync(Timeout)).State == AttemptState.Stopped && backend.Releases("running") == 1,
             "active disconnect releases exactly one proven reservation");
+        Check(queue.Counts == (0, 0) && queue.SamplePeakSlotUsage() == 0.5 && queue.SamplePeakSlotUsage() == 0,
+            "waiting work never fills a slot and cancellation clears the running count");
         var delayed = await Work("fenced", "small");
         Check((await queue.StatusAsync(Origin, delayed.Ticket.Attempt, null, default)).State == AttemptState.Uncertain,
             "missing state without a fence is not proof");
@@ -335,6 +350,7 @@ internal static class SchedulingChecks
         private readonly ConcurrentDictionary<string, TaskCompletionSource> releases = new();
         private readonly ConcurrentDictionary<string, int> releaseCount = new();
         public ResourceProtection? Resources => null;
+        public int ServingSlots { get; set; } = 2;
         public bool RetryBeforeSubmission { get; init; }
         public bool MemoryWait { get; init; }
         public bool ColdLoad { get; init; }

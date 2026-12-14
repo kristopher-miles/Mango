@@ -20,6 +20,8 @@ Every node provides a view of the network. The owning machine controls activity 
 
 **UI-08 — C, Q23.** Use a local desktop/tray experience with a background service and a browser-accessible local GUI for headless installations. Keep the administrative surface private and authenticated. Responsive does not automatically mean a native mobile application or internet-accessible admin page.
 
+**UI-08a — C, owner 2026-12-14.** Show the mango logo in the Windows notification area on leeches and idle contributors. On a contributor, show three two-second intervals of local serving slot usage, newest at right. Distinguish empty, partially occupied and fully occupied slots by bar height. Restore the logo after three empty intervals. Use local state without requesting peer statistics.
+
 **UI-09 — C, owner 2026-11-14.** Use exclusive pages with a persistent navigation and convenient tabs for meaningful setting groups. Overview presents important operating preferences and a truthful bounded local resource graph. Avoid a single long settings document.
 
 **UI-10 — C, owner 2026-11-14.** Persist preferences when changed. No Save controls or renamed preference commit steps. Preserve drafts through navigation, invalid input, failures and authority expiry; serialize writes and guard concurrent updates. Require an explicit choice for conflicting edits or changed qualification assumptions.

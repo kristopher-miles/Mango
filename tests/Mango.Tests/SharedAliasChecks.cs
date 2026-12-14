@@ -65,6 +65,8 @@ internal static partial class PeerChecks
         });
         Check(Served(ordinary) == smallId && ordinary.GetProperty("model").GetString() == alias,
             "a forwarded legacy instance returns only the requested public alias");
+        Check(small.Network.SampleLocalSlotUsage() == 1 && large.Network.SampleLocalSlotUsage() == 0,
+            "only the worker records slot usage for a forwarded request");
         await Request(http, HttpMethod.Post, large.LocalAddress + "/v1/chat/completions", large.Session, new
         {
             model = legacyInstance, messages = new[] { new { role = "user", content = "private identifier" } }
@@ -87,6 +89,7 @@ internal static partial class PeerChecks
             max_tokens = 16
         });
         Check(Served(picture) == largeId, "image input goes only to the capable deployment");
+        Check(large.Network.SampleLocalSlotUsage() == 0.5, "the active chat fills one of the two local model slots");
         var longInput = new string('x', 220_000);
         Check(Served(await Chat(longInput)) == largeId && await Started(longInput) == largeId,
             "the larger context handles long text without trying the smaller deployment");

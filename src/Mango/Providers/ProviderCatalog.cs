@@ -23,7 +23,12 @@ internal sealed record EndpointStatus(Guid Id, ProviderProfile Profile, Provider
         profile is ProviderProfile.Strata or ProviderProfile.Basalt ? ProviderProfile.Generic : profile;
 }
 
-internal sealed record CatalogView(EndpointStatus[] Endpoints, Deployment[] Models, string? Selected, string? RecoveryWarning);
+internal sealed record CatalogView(EndpointStatus[] Endpoints, Deployment[] Models, string? Selected, string? RecoveryWarning)
+{
+    // Compute once per inventory publication. Busy slots still belong in the denominator.
+    internal int ServingSlots { get; } = Models.Where(model => model.Eligible)
+        .Sum(model => Math.Clamp(model.Instance?.Slots ?? 1, 1, 128));
+}
 internal sealed record ProviderLifecycle(string DeploymentId, bool Loading, TimeSpan Elapsed);
 internal sealed record ReleasedEndpoint(Guid Id, int? StoppedProcess);
 internal sealed record ReleaseResult(ReleasedEndpoint[] Released, string? Error = null);
@@ -77,6 +82,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
     public event Action? Changed;
     public event Action? AdmissionChanged;
     public ResourceProtection? Resources => resources;
+    public int ServingSlots => Volatile.Read(ref view).ServingSlots;
     internal (Guid Endpoint, string Deployment)[] Unsettled =>
         uncertainModels.Select(item => (item.Value, item.Key)).ToArray();
 

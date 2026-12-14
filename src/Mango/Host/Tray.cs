@@ -21,6 +21,9 @@ internal sealed class Tray : NativeWindow, IDisposable
     private const int KeyboardSelect = 0x0401;
     private readonly int taskbarCreated = RegisterWindowMessage("TaskbarCreated");
     private readonly SnapshotFile<LocalSettings> settings;
+    private readonly TrayIcons icons;
+    private TrayHistory history;
+    private double? peakUsage;
     private ContextMenuStrip? menu;
     private Action? openBrowser;
 
@@ -28,6 +31,7 @@ internal sealed class Tray : NativeWindow, IDisposable
     {
         this.settings = settings;
         ApplicationConfiguration.Initialize();
+        icons = new TrayIcons(SystemInformation.SmallIconSize.Width);
         CreateHandle(new CreateParams { Caption = "Mango notification icon" });
         if (RegisterIcon())
             return;
@@ -41,7 +45,7 @@ internal sealed class Tray : NativeWindow, IDisposable
             throw new IOException("Mango could not restore its Windows notification-area icon.");
     }
 
-    public void Run(IHostApplicationLifetime lifetime, Action open, bool openOnStartup)
+    public void Run(IHostApplicationLifetime lifetime, Action open, bool openOnStartup, Func<double> sampleSlotUsage)
     {
         using var window = new Control();
         _ = window.Handle;
@@ -68,10 +72,18 @@ internal sealed class Tray : NativeWindow, IDisposable
         };
         popup.Items.Add("Quit Mango", null, (_, _) => lifetime.StopApplication());
         bool iconLost = false;
-        using var iconCheck = new System.Windows.Forms.Timer { Interval = 1000 };
+        using var iconCheck = new System.Windows.Forms.Timer { Interval = 2000 };
         iconCheck.Tick += (_, _) =>
         {
-            if (KeepIcon())
+            var sample = sampleSlotUsage();
+            var next = history.Advance(settings.Value.Role, sample);
+            var flags = next != history ? NotifyIcon : 0;
+            double? peak = next == default ? null : sample;
+            if (peak != peakUsage)
+                flags |= NotifyTip | ShowTip;
+            history = next;
+            peakUsage = peak;
+            if (KeepIcon(flags))
                 return;
             iconLost = true;
             lifetime.StopApplication();
@@ -117,9 +129,10 @@ internal sealed class Tray : NativeWindow, IDisposable
     {
         SendIconMessage(DeleteIcon);
         DestroyHandle();
+        icons.Dispose();
     }
 
-    private bool KeepIcon() => SendIconMessage(ModifyIcon) || RegisterIcon();
+    private bool KeepIcon(uint flags = 0) => SendIconMessage(ModifyIcon, flags) || RegisterIcon();
 
     private bool RegisterIcon()
     {
@@ -136,7 +149,9 @@ internal sealed class Tray : NativeWindow, IDisposable
         var data = new NotifyIconData
         {
             Size = (uint)Marshal.SizeOf<NotifyIconData>(), Window = Handle, Id = 1, Flags = flags,
-            Message = IconMessage, Icon = SystemIcons.Application.Handle, Tip = "Mango", Version = version,
+            Message = IconMessage, Icon = (flags & NotifyIcon) != 0 ? icons.Get(history) : 0, Version = version,
+            Tip = (flags & NotifyTip) != 0 && peakUsage.HasValue
+                ? $"Mango · {peakUsage:P0} peak local slot usage in the last 2 seconds" : "Mango",
             Info = error, Title = error is null ? null : "Mango could not save the role", InfoFlags = error is null ? 0u : 3u
         };
         return Shell_NotifyIconW(command, in data);

@@ -61,6 +61,8 @@ internal sealed partial class PeerNetwork
             ticket.Source?.Address, prompt, output, result.Timing?.TokensPerSecond ?? payload.Usage.TokensPerSecond));
     }
 
+    internal double SampleLocalSlotUsage() => serving.SamplePeakSlotUsage();
+
     internal async Task<NodeActivity> ReadNodeActivityAsync(bool detail, CancellationToken cancellation)
     {
         var snapshot = Snapshot;

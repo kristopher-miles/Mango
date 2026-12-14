@@ -24,6 +24,8 @@ Start-Process .\src\Mango\bin\Release\net10.0-windows\Mango.exe
 
 The host runs in the Windows notification area. Open Mango from its tray menu or launch the app again. Closing the browser leaves the host running. The tray menu also switches the local role preference and quits Mango. The Windows startup control in the browser can register the tray host for the current user's next login.
 
+Leeches and idle contributors show the mango logo. When this computer serves a request, the icon shows three bars, one for each of the last three two-second intervals. The newest interval is on the right. A dash means no slots were in use, a half bar means some were busy, and a full bar means all were busy. Hover over the graph to see the latest peak percentage. Mango counts requests running here against the slots on loaded, enabled models. Queued requests, benchmarks and requests forwarded elsewhere do not count. The logo returns after three empty intervals.
+
 Use the DLL with `dotnet` for console commands. Run `--url` from a second shell to get a temporary local browser session URL. Keep that URL private while the host is running. Stop the host with Ctrl+C in the first shell or `--quit` in a second shell.
 
 ```powershell

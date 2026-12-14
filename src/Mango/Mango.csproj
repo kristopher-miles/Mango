@@ -5,6 +5,8 @@
     <TargetFramework Condition="'$(MangoPortable)' == 'true'">net10.0</TargetFramework>
     <OutputType Condition="'$(MangoPortable)' != 'true' and '$(MangoConsole)' != 'true'">WinExe</OutputType>
     <UseWindowsForms Condition="'$(MangoPortable)' != 'true'">true</UseWindowsForms>
+    <!-- Windows icon sizes 16–256 rendered from wwwroot/mango.svg. -->
+    <ApplicationIcon Condition="'$(MangoPortable)' != 'true'">Host/Mango.ico</ApplicationIcon>
     <ServerGarbageCollection Condition="$([System.String]::Copy('$(RuntimeIdentifier)').StartsWith('osx-'))">false</ServerGarbageCollection>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -13,7 +15,7 @@
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
   <ItemGroup Condition="'$(MangoPortable)' == 'true'">
-    <Compile Remove="Host/Tray.cs" />
+    <Compile Remove="Host/Tray.cs;Host/TrayIcons.cs" />
   </ItemGroup>
   <ItemGroup>
     <Content Update="wwwroot/**/*" CopyToOutputDirectory="PreserveNewest" />

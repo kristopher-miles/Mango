@@ -10,6 +10,7 @@ internal interface IServingBackend
     event Action? Changed;
     event Action? AdmissionChanged;
     ResourceProtection? Resources { get; }
+    int ServingSlots { get; }
     ServingPlacement? Placement(InferenceShape shape, string id);
     bool UnsupportedInputs(InferenceShape shape, string id) => false;
     bool Conflicts(ServingPlacement a, ServingPlacement b);
@@ -37,6 +38,8 @@ internal sealed class ServingQueue : IAsyncDisposable
     private readonly CancellationTokenSource stop = new();
     private readonly Task pump;
     private int waiting;
+    private int running;
+    private double peakSlotUsage;
     private long waitingBytes;
     private long sequence;
     private long capacityRevision;
@@ -239,8 +242,22 @@ internal sealed class ServingQueue : IAsyncDisposable
 
     public (int Waiting, int Running) Counts
     {
-        get { lock (sync) return (waiting, entries.Values.Count(entry => entry.State.State == AttemptState.Running)); }
+        get { lock (sync) return (waiting, running); }
     }
+
+    // One local tray reader. Include short requests that finish between samples
+    // and work already running at the start of the next interval.
+    internal double SamplePeakSlotUsage()
+    {
+        lock (sync)
+        {
+            var peak = peakSlotUsage;
+            peakSlotUsage = SlotUsage();
+            return Math.Max(peak, peakSlotUsage);
+        }
+    }
+
+    private double SlotUsage() => running == 0 ? 0 : (double)running / Math.Max(running, providers.ServingSlots);
 
     public ServingActivity[] Activity()
     {
@@ -594,6 +611,8 @@ internal sealed class ServingQueue : IAsyncDisposable
             token = entry.Stop!.Token;
             RemoveWaiting(work);
             entry.State = new(AttemptState.Running);
+            running++;
+            peakSlotUsage = Math.Max(peakSlotUsage, SlotUsage());
             entry.QueueMilliseconds = clock.GetElapsedTime(entry.QueuedAt).TotalMilliseconds;
             ActivityChanged?.Invoke();
         }
@@ -632,6 +651,7 @@ internal sealed class ServingQueue : IAsyncDisposable
                     if (ReferenceEquals(entry.Work, work) && entry.State.State == AttemptState.Running)
                     {
                         entry.State = new(AttemptState.Waiting);
+                        running--;
                         entry.WaitingReason = "Refreshing a retired native instance before inference.";
                         entry.LastLoadRevision = -1;
                         waiting++;
@@ -685,6 +705,8 @@ internal sealed class ServingQueue : IAsyncDisposable
                 return;
             if (entry.State.State == AttemptState.Waiting)
                 RemoveWaiting(work);
+            else if (entry.State.State == AttemptState.Running)
+                running--;
             EndLoad(entry);
             entry.QueueMilliseconds ??= clock.GetElapsedTime(entry.QueuedAt).TotalMilliseconds;
             entry.State = result = result with { QueueMilliseconds = entry.QueueMilliseconds, LoadMilliseconds = entry.LoadMilliseconds };

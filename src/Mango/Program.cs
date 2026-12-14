@@ -116,8 +116,6 @@ internal static class Program
         Action<IHostApplicationLifetime, string, bool>? runTray = null;
 #if WINDOWS
         using var tray = options.Join is null ? new Tray(settings) : null;
-        if (tray is not null)
-            runTray = (lifetime, url, openOnStartup) => tray.Run(lifetime, () => OpenBrowser(url), openOnStartup);
 #else
         if (OperatingSystem.IsWindows() && options.Join is null)
             throw new PlatformNotSupportedException("Use the Windows Mango package to run Mango with its notification-area icon.");
@@ -148,6 +146,8 @@ internal static class Program
             }
 #if WINDOWS
             tray!.EnsureIcon();
+            runTray = (lifetime, url, openOnStartup) =>
+                tray.Run(lifetime, () => OpenBrowser(url), openOnStartup, peers.SampleLocalSlotUsage);
 #endif
             ingress?.InitializeAsync().GetAwaiter().GetResult();
             webChat.InitializeAsync().GetAwaiter().GetResult();
