@@ -237,7 +237,7 @@ function renderNetworkLists(network) {
 }
 async function loadNetwork() {
   const revision = ++networkLoad, sentAdministration = administration.token, network = await api("network");
-  if (revision !== networkLoad) return;
+  if (revision !== networkLoad) return network;
   networkView = network;
   if (!network.unlocked && administration.token && sentAdministration === administration.token && !administration.locking) setAdministration(null);
   const active = network.localNode && !network.reenroll;
@@ -270,6 +270,7 @@ async function loadNetwork() {
   bindPreferences(queueWriter, networkForms.queue, document.querySelector("#queue-feedback"));
   renderNetworkLists(network); renderAdministration();
   renderServing();
+  return network;
 }
 function networkForm(name, feedbackId, work) {
   const form = networkForms[name];

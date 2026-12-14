@@ -4,7 +4,7 @@
   const pages = {
     overview: ["Overview", ""],
     webchat: ["Webchat", ""],
-    serving: ["Serving", "Configure a provider. Make its models ready."],
+    serving: ["Serving", "Browse all models on a computer and manage its providers."],
     "serving/aliases": ["Alias ratings", "Edit ratings for a shared model alias."],
     "serving/measurements": ["Measurements", "Observed benchmark results for the selected model."],
     activity: ["Network activity", "Serving capacity and request traffic across your network."],

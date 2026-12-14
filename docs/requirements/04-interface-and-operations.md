@@ -30,6 +30,8 @@ Every node provides a view of the network. The owning machine controls activity 
 
 **UI-12 — C, owner 2026-11-14 and 2026-11-21.** One Serving workspace exposes provider and model settings, lifecycle controls, per-model YOLO, checked co-residency settings where applicable, and actionable readiness. Preserve local credential and lifecycle authority and distinguish requested from applied network state.
 
+**UI-12a — C, owner 2026-12-14.** Show all providers' models for the chosen computer together. Identify the provider of each model by a distinct border and a text label. On alias field focus, offer existing network aliases with matching input and output modality sets. Keep free text entry available.
+
 ### Setting boundaries
 
 | Setting | Owner and allowed editing location |

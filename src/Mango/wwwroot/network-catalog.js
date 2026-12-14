@@ -123,7 +123,7 @@ providerForm.addEventListener("submit", event => {
 function renderProvider() {
   const endpoint = selectedProvider(), local = localOwner(servingNode), fields = providerForm.elements;
   const desired = networkView?.providerIntents.find(item => item.owner === servingNode && item.id === servingProvider);
-  const observed = networkView?.catalogs.find(item => item.node === servingNode)?.providers.find(item => item.id === servingProvider);
+  const observed = networkView?.catalogs.find(item => item.node === servingNode)?.providers?.find(item => item.id === servingProvider);
   const newRegistration = addingProvider || !endpoint || endpoint.pendingRegistration;
   const approval = !addingProvider && endpoint?.pendingRegistration;
   const key = newRegistration ? `new:${servingNode}:${approval ? endpoint.id : ""}` : `provider:${local ? "local" : servingNode}:${endpoint.id}`;
@@ -154,6 +154,8 @@ function renderProvider() {
     : local ? [endpoint.error, endpoint.exclusiveHost ? "Private loopback credential" : endpoint.credentialReference ? "Credential stored for this Windows user" : "No stored credential", desired ? `${intentLabel(desired, observed?.intent)} · Requested ${profileNames[desired.profile]} at ${desired.address}${desired.enabled ? "" : " · Disabled"}` : ""].filter(Boolean).join(" · ")
       : `${intentLabel(endpoint, observed?.intent)} · Applied address ${observed?.address || "unobserved"} · Observed ${timeLabel(observed?.observedAt)}`;
   createProviderButton.hidden = !newRegistration;
+  document.querySelector("#model-serving-actions").hidden = !local || newRegistration ||
+    !catalogView.models.some(model => model.endpointId === endpoint.id);
   createProviderButton.textContent = approval ? "Approve requested connection" : "Connect provider";
   fields.profile.disabled = fields.address.disabled = !!approval;
   document.querySelector("#provider-refresh").hidden = !local || newRegistration;
@@ -236,29 +238,29 @@ function modelRecord(desired, local) {
 function isLmLinkModel(item) { return (item.local?.model.origin ?? item.observed?.origin) === "lmLink"; }
 function servingModels() {
   if (!catalogView) return [];
-  const local = localOwner(servingNode), owner = servingNode;
-  const observed = networkView?.catalogs.find(item => item.node === owner)?.models || [];
-  const desired = (networkView?.models || []).filter(item => item.owner === owner);
-  const models = local ? catalogView.models.filter(item => item.endpointId === servingProvider).map(item => ({ id: item.id, owner,
-    local: item, desired: desired.find(wanted => wanted.deployment === item.id), observed: observed.find(seen => seen.id === item.id) }))
-    : desired.map(item => ({ id: item.deployment, owner, desired: item, observed: observed.find(seen => seen.id === item.deployment) }))
-    .filter(item => item.observed?.endpoint === servingProvider || !item.observed?.endpoint || !servingProvider);
+  const models = nodeInventory(catalogView, networkView, servingNode, localOwner(servingNode), profileNames);
   return models.sort((left, right) => Number(isLmLinkModel(left)) - Number(isLmLinkModel(right)));
+}
+function modelPage(item) {
+  const endpoint = item.local?.endpointId ?? item.observed?.endpoint;
+  return `serving/${item.owner}${endpoint ? "/" + endpoint : ""}?model=${encodeURIComponent(item.id)}`;
 }
 function modelWriter(item) {
   const local = localOwner(item.owner), key = `model:${local ? "local" : item.owner}:${item.id}`;
   const shared = !!item.desired;
   const read = async () => {
+    // Reuse the readback for suggestions on the next deployment, even before the next poll.
     if (shared) {
-      const desired = (await api("network")).models.find(model => model.owner === item.owner && model.deployment === item.id);
+      const desired = (await loadNetwork()).models.find(model => model.owner === item.owner && model.deployment === item.id);
       if (!desired) throw new Error("The requested model is no longer present."); return modelRecord(desired);
     }
-    const model = (await api("providers")).models.find(model => model.id === item.id);
+    await loadProviders(true);
+    const model = catalogView.models.find(model => model.id === item.id);
     if (!model) throw new Error("The model is no longer in the inventory."); return modelRecord(null, model);
   };
   return recordWriter(key, { value: modelRecord(item.desired, item.local), label: item.desired?.alias || item.local?.alias ||
     providerIdentifiers(item)[0] || item.observed?.displayName || "Model",
-    page: `serving/${item.owner}/${servingProvider}?model=${item.id}`, requiresAdmin: () => !!networkView?.identity,
+    page: modelPage(item), requiresAdmin: () => !!networkView?.identity,
     read, write: async ({ baseline, changes }) => {
       const next = { ...baseline, ...changes };
       if (shared) await api("network/models", { owner: item.owner, deployment: item.id, revision: baseline.revision,
@@ -308,6 +310,83 @@ function modelReadiness(item) {
   const targets = (resourceView?.models || []).filter(model => model.id === item.id);
   return (targets.find(model => resourceKey(model) === resourceTarget.value) || targets.find(model => model.readiness?.available) || targets[0])?.readiness;
 }
+function aliasField(label, input) {
+  const field = element("div", null, "alias-field"), list = element("div", null, "alias-options");
+  field.append(label, list);
+  list.id = "alias-suggestions";
+  list.setAttribute("role", "listbox");
+  list.setAttribute("aria-label", "Aliases with matching inputs and outputs");
+  input.placeholder = "Optional";
+  input.autocomplete = "off";
+  input.setAttribute("role", "combobox");
+  input.setAttribute("aria-autocomplete", "list");
+  input.setAttribute("aria-controls", list.id);
+  let aliases = [], active = -1;
+  function close() {
+    list.hidden = true;
+    input.setAttribute("aria-expanded", "false");
+    input.removeAttribute("aria-activedescendant");
+    active = -1;
+  }
+  function show(query = "") {
+    close();
+    const filter = query.toLowerCase();
+    const choices = aliases.filter(alias => alias.toLowerCase().includes(filter));
+    if (!choices.length) return;
+    list.replaceChildren(...choices.map((alias, i) => {
+      const option = element("div", alias);
+      option.setAttribute("role", "option");
+      option.id = list.id + "-" + i;
+      return option;
+    }));
+    const box = input.getBoundingClientRect();
+    list.classList.toggle("above", innerHeight - box.bottom < 205 && box.top > innerHeight - box.bottom);
+    list.hidden = false;
+    list.scrollTop = 0;
+    input.setAttribute("aria-expanded", "true");
+  }
+  function open() {
+    aliases = matchingAliases(input.modelFacts, catalogView, networkView);
+    show();
+  }
+  function choose(option) {
+    input.value = option.textContent;
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    close();
+  }
+  input.addEventListener("focus", open);
+  input.addEventListener("click", () => { if (list.hidden) open(); });
+  input.addEventListener("input", () => show(input.value));
+  input.addEventListener("blur", () => { close(); aliases = []; list.replaceChildren(); });
+  list.addEventListener("mousedown", event => event.preventDefault());
+  list.addEventListener("click", event => {
+    const option = event.target.closest('[role="option"]');
+    if (option) choose(option);
+  });
+  input.addEventListener("keydown", event => {
+    if (event.isComposing) return;
+    if (event.key === "Escape") { close(); return; }
+    if (event.key === "Enter" && active >= 0) {
+      event.preventDefault();
+      choose(list.children[active]);
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp"].includes(event.key)) return;
+    if (list.hidden) open();
+    if (list.hidden) return;
+    event.preventDefault();
+    if (active >= 0) list.children[active].setAttribute("aria-selected", "false");
+    const count = list.childElementCount;
+    active = event.key === "ArrowDown" ? (active + 1) % count : active <= 0 ? count - 1 : active - 1;
+    const option = list.children[active];
+    option.setAttribute("aria-selected", "true");
+    input.setAttribute("aria-activedescendant", option.id);
+    option.scrollIntoView({ block: "nearest" });
+  });
+  close();
+  return field;
+}
+
 function renderModelCard(item) {
   const key = `${item.owner}:${item.id}`, local = !!item.local, facts = item.local?.model || item.observed;
   const writer = modelWriter(item);
@@ -326,10 +405,9 @@ function renderModelCard(item) {
       const field = labeledInput(label, name, type, writer.value[name]), input = field.lastElementChild;
       if (type === "number") { input.min = "1"; input.max = name === "embeddingDimensions" ? "65536" : "4194304"; }
       else input.maxLength = 200;
-      if (name === "alias") input.placeholder = "Optional";
       if (name.startsWith("embedding")) field.hidden = !facts?.operations.includes("embeddings");
       if (name === "mediaTokensPerItem") field.hidden = !facts?.inputs.some(value => ["image", "audio"].includes(value));
-      inputs.append(field);
+      inputs.append(name === "alias" ? aliasField(field, input) : field);
     }
     form.append(inputs); card.append(form, ratingEditor(writer));
     const feedback = element("p", null, "field-status"); feedback.setAttribute("role", "status"); card.append(feedback);
@@ -337,11 +415,13 @@ function renderModelCard(item) {
     card.append(element("div", null, "actions")); modelCards.set(key, card);
   }
   card.classList.toggle("selected", servingModel === item.id);
+  markProvider(card, item);
+  card.querySelector("[name=alias]").modelFacts = facts;
   card.querySelector("fieldset").refreshRatings();
   for (const input of card.querySelectorAll("[name^=embedding]")) input.closest("label").hidden = !facts?.operations?.includes("embeddings") && !writer.dirty.has(input.name);
   card.querySelector("[name=mediaTokensPerItem]").closest("label").hidden = !facts?.inputs?.some(value => ["image", "audio"].includes(value)) && !writer.dirty.has("mediaTokensPerItem");
   const identifiers = providerIdentifiers(item);
-  card.querySelector("h3").textContent = "Deployment settings";
+  card.querySelector("h3").textContent = item.providerLabel;
   card.querySelector(".model-link-mark").hidden = !isLmLinkModel(item);
   card.querySelector(".badge").textContent = local ? item.local.instance ? item.local.busy || item.local.instance.busy ? "Busy" : "Loaded" : "Unloaded" : "Remote";
   const origin = facts?.origin === "local" ? "Local to LM Studio" : facts?.origin === "lmLink" ? `LM Link${facts.sourceDevice ? ` · ${facts.sourceDevice}` : ""}` : "";
@@ -370,6 +450,9 @@ function renderModelCard(item) {
           document.querySelector(".serving-quick [data-setting=role]").focus();
         }
         else if (next === "provider") {
+          servingProvider = item.endpointId;
+          addingProvider = false;
+          renderServing();
           if (document.querySelector("#provider-fields").hidden) document.querySelector("#provider-toggle").click();
           providerForm.elements.address.focus();
         }
@@ -380,12 +463,12 @@ function renderModelCard(item) {
   const appliedAlias = item.local ? item.local.alias : item.observed?.effectiveAlias;
   card.querySelector(".model-applied").textContent = item.desired ?
     [intentLabel(item.desired, item.observed?.intent), appliedAlias && `Applied alias ${appliedAlias}`].filter(Boolean).join(" · ") : "Settings on this computer";
-  const actions = card.querySelector(".actions"), endpoint = selectedProvider();
+  const actions = card.querySelector(".actions"), endpoint = catalogView.endpoints.find(entry => entry.id === item.local?.endpointId);
   const disabled = item.local?.servingDisabled === true;
-  const actionKey = `${local}:${item.local?.instance?.id}:${item.local?.eligible}:${disabled}:${item.local?.options?.revision}:${item.local?.yolo}:${catalogView.selected}:${servingModel}:${endpoint?.canLoad}:${endpoint?.canUnload}`;
+  const actionKey = `${local}:${item.local?.instance?.id}:${item.local?.eligible}:${disabled}:${item.local?.options?.revision}:${item.local?.yolo}:${catalogView.selected}:${servingModel}:${endpoint?.canLoad}:${endpoint?.canUnload}:${endpoint?.exclusiveHost}`;
   if (actions.dataset.key !== actionKey) {
     actions.dataset.key = actionKey; actions.replaceChildren();
-    if (local) {
+    if (local && endpoint) {
       const yolo = item.local.yolo === true;
       const capacity = action("Provider-managed capacity (YOLO)", event => providerAction(event.currentTarget,
         "Updating provider capacity policy…",
@@ -413,6 +496,11 @@ function renderModelCard(item) {
   }
   return card;
 }
+function markProvider(element, item) {
+  element.dataset.provider = item.endpointId || "";
+  if (item.providerHue == null) element.style.removeProperty("--provider-hue");
+  else element.style.setProperty("--provider-hue", item.providerHue);
+}
 function inventoryRow(item, keys, state, duplicateName) {
   let button = inventoryRows.get(item.id);
   if (!button) {
@@ -420,25 +508,31 @@ function inventoryRow(item, keys, state, duplicateName) {
       servingModel = item.id;
       const expanded = document.querySelector(".serving-grid").classList.contains("expanded");
       if (expanded) toggleInventory();
-      renderServingModels(); renderQualification();
+      const endpoint = button.dataset.provider;
+      if (!addingProvider && endpoint && endpoint !== servingProvider) {
+        servingProvider = endpoint;
+        renderServing();
+      } else { renderServingModels(); renderQualification(); }
       button.focus({ preventScroll: true });
     });
     button.className = "inventory-row"; button.dataset.model = item.id; inventoryRows.set(item.id, button);
   }
   const name = inventoryName(item), lmLink = isLmLinkModel(item);
   const identity = [name, item.desired?.alias || item.local?.alias, ...providerIdentifiers(item), item.id].filter(Boolean);
-  const signature = JSON.stringify([identity, keys, state, !!item.local, lmLink, duplicateName]);
+  const signature = JSON.stringify([identity, keys, state, !!item.local, lmLink, duplicateName, item.providerLabel, item.endpointId, item.providerHue]);
   if (button.dataset.signature !== signature) {
     button.dataset.signature = signature;
+    markProvider(button, item);
     const marks = element("span", null, "row-marks");
     for (const key of keys) marks.append(glyph(...capabilities[key]));
     const status = residencyNames[state] + (item.local ? "" : " at last host observation");
     const icon = glyph(state, status); icon.classList.add("res-" + state);
     if (lmLink) marks.append(glyph("lm-link", lmLinkWarning));
     const title = element("span", name, "inventory-name");
+    title.append(element("small", item.providerLabel, "muted"));
     if (duplicateName) title.append(element("small", item.id, "muted"));
     button.replaceChildren(icon, title, marks);
-    button.title = [...new Set(identity), status, ...keys.map(key => capabilities[key][1]), lmLink ? "LM Link" : ""].filter(Boolean).join(" · ");
+    button.title = [...new Set(identity), item.providerLabel, status, ...keys.map(key => capabilities[key][1]), lmLink ? "LM Link" : ""].filter(Boolean).join(" · ");
     button.setAttribute("aria-label", button.title);
   }
   const active = item.id === servingModel;
@@ -456,21 +550,22 @@ function toggleInventory() {
 function renderServingModels() {
   if (route.node && !networkView) return;
   const all = servingModels();
-  document.querySelector("#model-serving-actions").hidden = !localOwner(servingNode) || addingProvider || all.length === 0;
   const query = document.querySelector("#model-search").value.trim().toLowerCase(), mode = document.querySelector("#model-residency").value;
   const matching = matchingModels(all, query, mode, capabilityFilters);
-  if (!matching.some(({ item }) => item.id === servingModel)) servingModel = matching[0]?.item.id ?? null;
+  if (!matching.some(({ item }) => item.id === servingModel))
+    servingModel = matching.find(({ item }) => item.endpointId === servingProvider)?.item.id ?? matching[0]?.item.id ?? null;
   const selected = matching.find(({ item }) => item.id === servingModel)?.item;
   const list = document.querySelector("#deployment-list");
   const counts = new Map();
+  const rowName = item => item.endpointId + ":" + inventoryName(item);
   for (const item of all) {
-    const name = inventoryName(item); counts.set(name, (counts.get(name) || 0) + 1);
+    const name = rowName(item); counts.set(name, (counts.get(name) || 0) + 1);
   }
-  const rows = matching.map(({ item, keys, state }) => inventoryRow(item, keys, state, counts.get(inventoryName(item)) > 1));
+  const rows = matching.map(({ item, keys, state }) => inventoryRow(item, keys, state, counts.get(rowName(item)) > 1));
   if (!rows.length) {
     const empty = list.querySelector(".inventory-empty") || element("p", "", "inventory-empty muted");
     empty.textContent = all.length ? "No models match these filters." : selectedProvider()?.pendingRegistration ? "Approve the connection to see its inventory." :
-      selectedProvider() ? "This provider has reported no models." : "Connect a provider to see its inventory.";
+      selectedProvider() ? "No providers on this computer have reported models." : "Connect a provider to see its inventory.";
     rows.push(empty);
   }
   if (rows.length !== list.childElementCount || rows.some((row, i) => list.children[i] !== row)) {
@@ -535,7 +630,10 @@ async function loadProviders(force = false) {
 document.querySelector("#provider-add").addEventListener("click", () => { addingProvider = true; renderProvider(); providerForm.elements.profile.focus(); });
 document.querySelector("#provider-refresh").addEventListener("click", event => providerAction(event.currentTarget, "Refreshing catalog…", () => api("providers/refresh", { id: servingProvider }), "Catalog refreshed."));
 document.querySelector("#serving-node").addEventListener("change", event => { servingNode = event.target.value; servingProvider = null; servingModel = null; addingProvider = false; renderServing(); });
-document.querySelector("#serving-provider").addEventListener("change", event => { servingProvider = event.target.value; addingProvider = false; servingModel = null; renderServing(); });
+document.querySelector("#serving-provider").addEventListener("change", event => {
+  servingProvider = event.target.value; addingProvider = false; servingModel = null; renderServing();
+  inventoryRows.get(servingModel)?.scrollIntoView({ block: "nearest" });
+});
 document.querySelector("#model-search").addEventListener("input", () => { renderServingModels(); renderQualification(); });
 document.querySelector("#model-residency").addEventListener("change", () => { renderServingModels(); renderQualification(); });
 document.querySelector("#inventory-expand").addEventListener("click", toggleInventory);
@@ -576,7 +674,7 @@ for (const [id, enabled] of [["model-serve-all", true], ["model-serve-none", fal
 document.addEventListener("mango:route", event => {
   if (event.detail.page !== "serving") providerForm.elements.token.value = "";
   if (event.detail.group !== "serving") return;
-  if (event.detail.node) { servingNode = event.detail.node; servingProvider = event.detail.provider; addingProvider = false; }
+  if (event.detail.node) { servingNode = event.detail.node; servingProvider = event.detail.provider; servingModel = null; addingProvider = false; }
   if (event.detail.model) {
     servingModel = event.detail.model;
     document.querySelector("#model-search").value = ""; capabilityFilters.clear();

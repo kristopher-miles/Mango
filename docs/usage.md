@@ -60,6 +60,10 @@ The browser stores the key, threads, submitted settings and attached input files
 
 ## Connect a local model server
 
+Choose a computer in **Serving** to see models from all its providers. Each row shows the provider name and address alongside a colored border. Search by model name, alias, provider, or address. **Manage provider** selects the connection for settings, refresh, and bulk serving controls. These controls affect only that provider.
+
+Click or focus **Alias** to see aliases from across the network that have the same input and output modalities as this model. Type to narrow the list, use the arrow keys and Enter to choose a suggestion, or type a new alias. Escape closes the list. When a model's modalities are unknown, you can still enter its alias manually.
+
 Open **Serving**, choose **Add provider**, select the profile for an existing LM Studio, Unsloth Studio, Unsloth run, or llama.cpp server, enter its address and bearer token, then choose **Connect provider**. Existing provider fields are immediately editable and update automatically. A blank token preserves the stored credential; enter a replacement or use **Clear saved token** explicitly. Choose **Generic endpoint** for a server that implements the generic provider contract and enter its origin explicitly. The other profiles use their loopback defaults when the address is blank. HTTP is available on loopback. An explicitly configured non-loopback provider uses HTTPS. Mango protects saved provider tokens with Windows DPAPI for the current user. [Generic provider guide and runnable fixture](generic-provider.md)
 
 **Attached** mode lets Mango inspect the provider and send inference requests. **Managed** mode authorizes the provider's supported model load and unload operations. To let Mango launch and stop a single-model llama-server, give it the full paths to the existing `llama-server.exe` and local GGUF file. An already running process stays under its original owner. The llama.cpp embeddings profile is for a single server started in embedding mode.

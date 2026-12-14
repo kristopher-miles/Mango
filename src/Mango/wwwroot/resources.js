@@ -100,7 +100,7 @@ function renderQualification() {
     }));
     delete resourceFeedback.dataset.feedback;
   }
-  budgetWriter = recordWriter(`budget:${key}`, { value, reviewKeys: ["configuration"], label: `${selected.identifier} · ${operationNames[selected.operation]} limits`, page: `serving/${servingNode}/${servingProvider}?model=${selected.id}&operation=${selected.operation}`,
+  budgetWriter = recordWriter(`budget:${key}`, { value, reviewKeys: ["configuration"], label: `${selected.identifier} · ${operationNames[selected.operation]} limits`, page: item ? `${modelPage(item)}&operation=${selected.operation}` : "serving",
     read: async () => {
       const current = await api("resources"), model = current.models.find(item => resourceKey(item) === key);
       if (!model) throw new Error("This deployment is no longer available."); return budgetRecord(model, current.observation?.devices || []);
