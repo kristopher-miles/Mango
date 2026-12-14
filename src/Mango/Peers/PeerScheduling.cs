@@ -533,12 +533,13 @@ internal sealed partial class PeerNetwork
                 hint = null;
             }
             request.InferredParent = hint is { Session: null } ? hint.Request : null;
-            // The serving queue bounds the actual warm wait. A previous slow turn's
-            // total runtime does not tell us how soon this slot will be free.
+            // The serving queue bounds the actual warm wait. A previous turn's
+            // duration or a different request's failure does not invalidate a
+            // live, eligible instance. A failed attempt here is excluded by tried.
             if (hint is { Advice: null, Placement.Epoch: { } epoch } && available.FirstOrDefault(item => item.Placement.Node == hint.Placement.Node &&
                 item.Placement.Deployment == hint.Placement.Deployment && item.Placement.Loaded && item.Placement.Epoch == epoch &&
                 item.Placement.ServingEpoch == hint.Placement.ServingEpoch) is { Placement: not null } cached &&
-                !cached.RecentFailure && !cached.Placement.ContextTooSmall && !cached.Placement.Displaces &&
+                !cached.Placement.ContextTooSmall && !cached.Placement.Displaces &&
                 ComparableRoute(cached.Placement, best.Placement))
             {
                 best = cached;
