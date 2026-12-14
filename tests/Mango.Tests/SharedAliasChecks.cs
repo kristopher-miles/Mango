@@ -285,6 +285,8 @@ internal static partial class PeerChecks
             Check(await started.Task.WaitAsync(TimeSpan.FromSeconds(7)) == fastId, "cold request prefers the highest measured generation rate");
             Check(await Chat([new { role = "user", content = "session on slower worker" }], "agent") == slowId,
                 "an independent exchange uses the idle worker while the faster worker is busy");
+            Check(await Chat([new { role = "user", content = "body session on slower worker" }], sessionId: "branch") == slowId,
+                "an OpenRouter session can begin on the idle worker");
             Check(await Chat(history) == slowId, "a long agent exchange can start on the slower worker");
             Check(await Chat([opening, Screenshot(data)]) == slowId, "a large image exchange starts on the idle worker");
             Check(await Chat([repeat]) == slowId, "a repeated job can first run on the idle worker");
@@ -298,6 +300,14 @@ internal static partial class PeerChecks
         Check(await contextOnly == fastId, "the reserved request starts on the only context-fitting worker");
         Check(await Chat([new { role = "user", content = "next turn with explicit session" }], "agent") == slowId,
             "an explicit warm session stays on the slower loaded instance without a cache benchmark");
+        var compacted = new { role = "user", content = "replacement history" };
+        Check(await Chat([compacted], sessionId: "other") == fastId,
+            "a different session under the same key can start on the faster remote worker");
+        Check(await Chat([compacted], "other", sessionId: "branch", sessionHeader: "other") == slowId,
+            "session_id takes precedence over both headers when the client replaces history");
+        Check(await Chat([compacted], "other", sessionHeader: "branch") == slowId &&
+            await Chat([compacted], "branch") == slowId,
+            "the OpenRouter header precedes Mango-Session and all three forms share the same routing identity");
         Check(await Chat([..history, new { role = "user", content = "follow-up after the tool result" }]) == slowId,
             "matching long tool history stays on the same loaded instance");
         Check(await Chat([repeat]) == fastId, "replaying an identical prompt without a session is a fresh job");
@@ -370,13 +380,20 @@ internal static partial class PeerChecks
             providerTime.Advance(ProviderLimits.RefreshCoalesceInterval);
         }
 
-        async Task<string> Chat(object[] messages, string? session = null, int maxTokens = 16)
+        async Task<string> Chat(object[] messages, string? session = null, int maxTokens = 16,
+            string? sessionId = null, string? sessionHeader = null)
         {
             using var request = new HttpRequestMessage(HttpMethod.Post, slow.LocalAddress + "/v1/chat/completions")
-                { Content = JsonContent.Create(new { model = alias, messages, max_tokens = maxTokens }) };
+            {
+                Content = sessionId is null
+                    ? JsonContent.Create(new { model = alias, messages, max_tokens = maxTokens })
+                    : JsonContent.Create(new { model = alias, messages, max_tokens = maxTokens, session_id = sessionId })
+            };
             request.Headers.Authorization = new("Bearer", slow.Session);
             if (session is not null)
                 request.Headers.Add("Mango-Session", session);
+            if (sessionHeader is not null)
+                request.Headers.Add("X-Session-ID", sessionHeader);
             using var response = await http.SendAsync(request);
             response.EnsureSuccessStatusCode();
             return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
@@ -418,6 +435,8 @@ internal static partial class PeerChecks
             using var body = await JsonDocument.ParseAsync(web.Request.Body, cancellationToken: web.RequestAborted);
             Check(body.RootElement.GetProperty("model").GetString() == (instanceId ?? native),
                 "shared alias rewrites to the serving model's ID");
+            Check(!body.RootElement.TryGetProperty("session_id", out _) && !web.Request.Headers.ContainsKey("X-Session-ID") &&
+                !web.Request.Headers.ContainsKey("Mango-Session"), "routing identifiers stay out of local and remote provider requests");
             if (benchmarkRate is { } rate && body.RootElement.TryGetProperty("max_tokens", out var limit) && limit.GetInt32() == 128)
                 return Results.Json(new { usage = new { prompt_tokens = 32, completion_tokens = 128 }, timings = new { predicted_per_second = rate } });
             var content = body.RootElement.GetProperty("messages")[0].GetProperty("content");

@@ -141,9 +141,21 @@ Unlock network administration to change shared aliases and ratings or issue and 
 
 The serving node queues work when capacity is busy. Network administrators can change the five-minute maximum wait under **Private network → Inference queue**. The wait budget carries across retries. Mango returns HTTP 503 for unavailable capacity and 504 when the wait expires. Disconnecting cancels the request. Mango can retry a confirmed failure before output begins while the client is still connected.
 
-For an agent that makes several calls, send a distinct `Mango-Session` header value for each exchange and reuse it for the follow-ups. Send those calls through the same Mango ingress. That node remembers the last successful worker for five minutes after each completion, scoped to the authenticated key and requested model or alias. The preference depends on the same eligible model instance remaining loaded. When another worker can start immediately, Mango can wait up to five seconds for the preferred slot within the original deadline.
+For an agent using `POST /v1/chat/completions`, give each independent exchange a distinct `session_id` and reuse it for follow-ups through the same Mango ingress. Include the message history the model needs on each call. The ID controls routing only.
 
-The header is optional. Mango also recognizes a new user or tool turn that extends a previous chat history, including inline images. Repeating the same input alone counts as a fresh request. Concurrent branches of one history can run on separate workers and keep their own cache preferences as they grow.
+```json
+{
+  "model": "your-model-alias",
+  "session_id": "research-run-42",
+  "messages": [{"role": "user", "content": "Summarize the results."}]
+}
+```
+
+Mango checks the top-level `session_id` first, then the `X-Session-ID` header, then the existing `Mango-Session` header. These forms share the same routing identity. Use a non-secret string of up to 256 characters. Null or blank values are treated as absent. Mango removes the top-level field before forwarding the request to peers or providers. Verbose and Everything logging can retain the original request body.
+
+The ingress remembers the last successful worker for five minutes after each completion, scoped to the authenticated key and requested model or alias. The preference depends on the same eligible model instance remaining loaded. When another worker can start immediately, Mango can wait up to five seconds for the preferred slot within the original deadline.
+
+Without a session ID, Mango can recognize a new user or tool turn that extends a previous chat history, including inline images. Repeating the same input alone counts as a fresh request. Concurrent branches of one history can run on separate workers and keep their own cache preferences as they grow.
 
 To rotate the master password, unlock administration and use **Change master password** in **Network → Recovery**. Existing nodes, inference keys, and the recovery record stay valid. Mango checks enrolled computers first and asks for confirmation if any are unreachable. Those nodes receive the new password verifier when they reconnect. Use **Recover a forgotten password** if you need to regain access with the recovery record. **Full network reset** removes keys and private request state and requires peers to reenroll. It preserves reusable model settings and benchmarks. A recovery record cannot reconstruct missing data.
 

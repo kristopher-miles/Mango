@@ -251,8 +251,41 @@ internal static class ProviderChecks
         await CheckLmStudioUnloadAsync(endpoint);
         await CheckLmStudioSharedLoadAsync(endpoint);
         await CheckResidentImageAsync(endpoint);
+        await CheckChatSessionsAsync();
         await CheckTransparentHopsAsync(endpoint);
         Console.WriteLine("Provider fixture checks passed.");
+    }
+
+    private static async Task CheckChatSessionsAsync()
+    {
+        const string chat = """{"model":"test","messages":[{"role":"user","content":"first turn"}]}""";
+        var id = new string('s', 256);
+        var body = JsonNode.Parse(chat)!.AsObject();
+        body["session_id"] = id;
+        body["metadata"] = new JsonObject { ["session_id"] = "provider trace" };
+        using var request = await InferenceRequest.ReadAsync(InferenceOperation.Chat, Context(body.ToJsonString()).Request, default);
+        using var transfer = request.CreateBody();
+        body.Remove("session_id");
+        Check(request.SessionHash == ProviderIdentity.Hash(id) && JsonNode.DeepEquals(body, JsonNode.Parse(await transfer.ReadAsStringAsync())),
+            "a 256-character session is hashed and only the top-level routing field is removed before forwarding");
+
+        foreach (var invalid in new JsonNode[] { 12, true, new JsonArray(), new JsonObject(), id + "x" })
+        {
+            body["session_id"] = invalid;
+            await Fails(400, () => InferenceRequest.ReadAsync(InferenceOperation.Chat, Context(body.ToJsonString()).Request, default));
+        }
+        var oversized = Context(chat);
+        oversized.Request.Headers["X-Session-ID"] = id + "x";
+        await Fails(400, () => InferenceRequest.ReadAsync(InferenceOperation.Chat, oversized.Request, default));
+
+        body["session_id"] = null;
+        var fallback = Context(body.ToJsonString());
+        fallback.Request.Headers["x-session-id"] = "from-header";
+        using var header = await InferenceRequest.ReadAsync(InferenceOperation.Chat, fallback.Request, default);
+        Check(header.SessionHash == ProviderIdentity.Hash("from-header"), "a null session_id lets the header identify the session");
+        body["session_id"] = "";
+        using var empty = await InferenceRequest.ReadAsync(InferenceOperation.Chat, Context(body.ToJsonString()).Request, default);
+        Check(empty.SessionHash is null && empty.Prefixes().Length == 1, "an empty session leaves history-based routing enabled");
     }
 
     private static async Task CheckTransparentHopsAsync(ProviderEndpoint endpoint)

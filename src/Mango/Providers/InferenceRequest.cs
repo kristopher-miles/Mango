@@ -71,6 +71,7 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
     private HttpContent? outbound;
     public string Alias { get; } = alias;
     public InferenceOperation Operation => operation;
+    public string? SessionHash { get; private init; }
     public bool Submitted { get; private set; }
     public bool Settled { get; private set; }
     public bool RejectedBeforeInference { get; private set; }
@@ -214,7 +215,8 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
                     if (!TranscriptionFields.Contains(entry.Key, StringComparer.Ordinal) ||
                         entry.Value.Count != 1 && !entry.Key.EndsWith("[]", StringComparison.Ordinal))
                         throw new ProviderFailure(400, "The transcription form contains an unsupported or repeated field.");
-                var audio = new InferenceRequest(operation, RequireIdentifier(form["model"].ToString()), null, form);
+                var audio = new InferenceRequest(operation, RequireIdentifier(form["model"].ToString()), null, form)
+                    { SessionHash = ReadSessionHash(request.Headers) };
                 audio.SetShape(request.ContentLength ?? form.Files[0].Length + form.Sum(entry => entry.Value.ToString().Length * 4L) + 4096);
                 return audio;
             }
@@ -236,7 +238,8 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
                 _ => DecisionFields
             });
             RequireMediaScope(request.HttpContext, operation, payload);
-            var result = new InferenceRequest(operation, RequireIdentifier(String(payload["model"])), payload, null);
+            var result = new InferenceRequest(operation, RequireIdentifier(String(payload["model"])), payload, null)
+                { SessionHash = ReadSessionHash(request.Headers, operation == InferenceOperation.Chat ? payload : null) };
             result.SetShape(bytes);
             return result;
         }
@@ -251,6 +254,31 @@ internal sealed class InferenceRequest(InferenceOperation operation, string alia
         catch (InvalidDataException)
         {
             throw new ProviderFailure(400, "The transcription form is invalid or exceeds the upload limits.");
+        }
+    }
+
+    private static string? ReadSessionHash(IHeaderDictionary headers, JsonObject? chat = null)
+    {
+        // Consume OpenRouter's routing field before either the peer or provider body is built.
+        if (chat is not null)
+        {
+            if (chat.Remove("session_id", out var node) && node is not null)
+            {
+                var id = String(node) ?? throw new ProviderFailure(400, "session_id must be a string.");
+                if (Hash(id, "session_id") is { } bodySession) return bodySession;
+            }
+            var header = headers["X-Session-ID"];
+            if (header.Count > 1)
+                throw new ProviderFailure(400, "Send only one X-Session-ID header.");
+            if (Hash(header.ToString(), "X-Session-ID") is { } headerSession) return headerSession;
+        }
+        return Hash(headers["Mango-Session"].ToString(), "Mango-Session");
+
+        static string? Hash(string value, string field)
+        {
+            if (value.Length > 256)
+                throw new ProviderFailure(400, $"{field} may contain up to 256 characters.");
+            return string.IsNullOrWhiteSpace(value) ? null : ProviderIdentity.Hash(value);
         }
     }
 

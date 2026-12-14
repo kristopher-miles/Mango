@@ -194,10 +194,7 @@ internal sealed partial class PeerNetwork
             throw new ProviderFailure(501, "Automatic best-model selection is not available.");
         var access = InferenceAccess.Of(context) ?? throw new ProviderFailure(401, "The inference credential is required.");
         var source = InferenceSource.Of(context);
-        var session = context.Request.Headers["Mango-Session"].ToString();
-        if (session.Length > 256)
-            throw new ProviderFailure(400, "Mango-Session may contain up to 256 characters.");
-        session = session.Length == 0 ? null : ProviderIdentity.Hash(session);
+        var session = payload.SessionHash;
         var identity = access.KeyId ?? Guid.Empty;
         var item = new IngressRequest(log?.Id ?? Guid.NewGuid(), arrived, arrived + limit, access, source, payload.Alias, operation, payload);
         payload.TrackUsage(() => clock.GetElapsedTime(age).TotalMilliseconds, SignalRequests);
