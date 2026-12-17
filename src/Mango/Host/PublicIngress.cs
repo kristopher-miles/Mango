@@ -142,9 +142,9 @@ internal sealed class PublicIngress(string directory, PeerNetwork peers) : IAsyn
         app.Use(async (context, next) =>
         {
             var settings = store.Value;
-            if (!settings.Enabled || settings.Port != port || !PeerNetwork.IsInferenceRequest(context.Request))
+            if (!settings.Enabled || settings.Port != port || !PeerNetwork.IsPublicInferenceRequest(context.Request))
             {
-                context.Response.StatusCode = 404;
+                await PeerRoutes.RejectAsync(context, 404, "Unknown public inference endpoint or unsupported HTTP method.");
                 return;
             }
             context.Response.Headers.CacheControl = "no-store";

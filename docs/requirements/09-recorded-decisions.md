@@ -29,6 +29,10 @@ On December 5, 2026, the owner added headless Linux contribution for Debian-base
 
 A Windows host must register its management icon in the notification area before accepting network traffic. Windows can display it in the hidden-icons area. The host restores the icon if the shell removes it and stops if it cannot restore it. Legacy `--headless` launches and managed updates start a tray host on Windows. Headless operation continues on Linux and macOS.
 
+## Browser inference · December 16, 2026
+
+The owner confirmed that browser clients, including extensions, can call any supported inference operation with a valid key and the required scopes. Administration keeps its existing authentication and origin checks. Rejections must explain the reason in JSON. See KEY-12 and AC-52.
+
 ## Main changes in the original questionnaire
 
 - Windows first; other peer operating systems later, with API clients unrestricted by operating system.

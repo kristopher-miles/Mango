@@ -36,27 +36,47 @@ internal sealed partial class PeerNetwork
         public void Dispose() => owner.ReleaseLease(id, active, forwarded);
     }
 
-    public static bool IsInferenceRequest(HttpRequest request) =>
-        HttpMethods.IsGet(request.Method) && request.Path.Equals("/v1/models", StringComparison.OrdinalIgnoreCase) ||
-        HttpMethods.IsPost(request.Method) && request.Path.Value is { } path && InferenceOperations.ContainsKey(path);
+    // Only a browser preflight may describe a different method. Never dispatch it as that method.
+    private static string InferenceMethod(HttpRequest request) =>
+        HttpMethods.IsOptions(request.Method) && request.Headers.Origin.Count == 1
+            ? request.Headers.AccessControlRequestMethod.ToString() : request.Method;
+
+    public static bool IsPublicInferenceRequest(HttpRequest request)
+    {
+        var method = InferenceMethod(request);
+        return HttpMethods.IsGet(method) && request.Path.Equals("/v1/models", StringComparison.OrdinalIgnoreCase) ||
+            HttpMethods.IsPost(method) && request.Path.Value is { } path && InferenceOperations.ContainsKey(path);
+    }
 
     public async Task InferenceAsync(HttpContext context, RequestDelegate next, bool localSession)
     {
         var request = context.Request;
-        var listing = HttpMethods.IsGet(request.Method) &&
+        var method = InferenceMethod(request);
+        var listing = HttpMethods.IsGet(method) &&
             (request.Path.Equals("/v1/models", StringComparison.OrdinalIgnoreCase) ||
                 request.Path.Equals("/v1/network/capacity", StringComparison.OrdinalIgnoreCase) ||
                 request.Path.Equals("/v1/network/capabilities", StringComparison.OrdinalIgnoreCase));
-        InferenceOperation? operation = HttpMethods.IsPost(request.Method) && request.Path.Value is { } path &&
+        InferenceOperation? operation = HttpMethods.IsPost(method) && request.Path.Value is { } path &&
             InferenceOperations.TryGetValue(path, out var match) ? match : null;
         if (!listing && operation is null)
         {
-            context.Response.StatusCode = 404;
+            await PeerRoutes.RejectAsync(context, 404, "Unknown inference endpoint or unsupported HTTP method.");
+            return;
+        }
+        // Any origin may present its own inference key. Never enable cookies or share a dashboard session.
+        if (!localSession && request.Headers.Origin.Count == 1)
+            context.Response.Headers.AccessControlAllowOrigin = "*";
+        if (HttpMethods.IsOptions(request.Method))
+        {
+            var headers = context.Response.Headers;
+            headers.AccessControlAllowMethods = method;
+            headers.AccessControlAllowHeaders = request.Headers.AccessControlRequestHeaders;
+            context.Response.StatusCode = StatusCodes.Status204NoContent;
             return;
         }
         if (localSession && !AllowsLocalInference || !localSession && IsMember && !Ready)
         {
-            await InferenceError(context, 503, "Mango is reconciling network authority.");
+            await PeerRoutes.RejectAsync(context, 503, "Mango is reconciling network authority.");
             return;
         }
         var id = Guid.Empty;
@@ -65,7 +85,7 @@ internal sealed partial class PeerNetwork
         {
             if (!IsMember || !PeerCredentials.TryParseKey(PeerCredentials.Bearer(request), out id, out secret))
             {
-                await InferenceError(context, 401, "The inference credential was rejected.");
+                await PeerRoutes.RejectAsync(context, 401, "The inference credential was rejected.");
                 return;
             }
             var current = Snapshot;
@@ -75,7 +95,7 @@ internal sealed partial class PeerNetwork
         using var lease = AcquireLease(id, secret, operation, out var status);
         if (lease is null)
         {
-            await InferenceError(context, status, status switch
+            await PeerRoutes.RejectAsync(context, status, status switch
             {
                 403 => "The inference credential does not allow this operation.",
                 503 => "Mango is draining for maintenance.",
@@ -223,12 +243,5 @@ internal sealed partial class PeerNetwork
                 }
             }
         }
-    }
-
-    private static Task InferenceError(HttpContext context, int status, string message)
-    {
-        context.Response.StatusCode = status;
-        return context.Response.WriteAsJsonAsync(new { error = new { message, type = "authorization_error" } },
-            context.RequestAborted);
     }
 }

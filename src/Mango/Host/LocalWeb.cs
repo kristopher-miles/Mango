@@ -41,9 +41,11 @@ internal sealed class LocalWeb
             app.Lifetime.ApplicationStarted.Register(() => administration.SetLoopback(new Uri(app.Urls.Single()), token));
         app.Use(async (context, next) =>
         {
-            if (!IsLocalOrigin(context))
+            var inference = context.Request.Path.StartsWithSegments("/v1");
+            var localOrigin = IsLocalOrigin(context);
+            if (!IsLoopbackHost(context) || !inference && !localOrigin)
             {
-                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                await PeerRoutes.RejectAsync(context, 403, "The address, Host header or browser origin is not allowed on this local endpoint.");
                 return;
             }
 
@@ -57,7 +59,7 @@ internal sealed class LocalWeb
                 headers.ContentSecurityPolicy += $"; frame-src {chatOrigin}";
             if (context.Request.Path.StartsWithSegments("/webchat"))
             {
-                context.Response.StatusCode = 404;
+                await PeerRoutes.RejectAsync(context, 404, "Webchat requires its own listener.");
                 return;
             }
             var localApi = context.Request.Path.StartsWithSegments("/api/local");
@@ -72,16 +74,14 @@ internal sealed class LocalWeb
                 if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } bodyLimit)
                     bodyLimit.MaxRequestBodySize = 16 * 1024;
             }
-            if (context.Request.Path.StartsWithSegments("/v1"))
+            if (inference)
             {
                 if (unavailablePort is not null)
                 {
-                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
-                    await context.Response.WriteAsJsonAsync(new { error = new { message = "The local inference port is unavailable. Open Mango's Node port settings." } });
+                    await PeerRoutes.RejectAsync(context, 503, "The local inference port is unavailable. Open Mango's Node port settings.");
                     return;
                 }
-                headers.CacheControl = "no-store";
-                await peers.InferenceAsync(context, next, HasSession(context));
+                await peers.InferenceAsync(context, next, localOrigin && HasSession(context));
                 return;
             }
             await next(context);
@@ -220,15 +220,15 @@ internal sealed class LocalWeb
         return app;
     }
 
+    private static bool IsLoopbackHost(HttpContext context) =>
+        IPAddress.Loopback.Equals(context.Connection.RemoteIpAddress) &&
+        IPAddress.Loopback.Equals(context.Connection.LocalIpAddress) &&
+        context.Request.Host.Host == LoopbackHost && context.Request.Host.Port == context.Connection.LocalPort;
+
     private static bool IsLocalOrigin(HttpContext context)
     {
         var request = context.Request;
         var localPort = context.Connection.LocalPort;
-        if (!IPAddress.Loopback.Equals(context.Connection.RemoteIpAddress) ||
-            !IPAddress.Loopback.Equals(context.Connection.LocalIpAddress) ||
-            request.Host.Host != LoopbackHost || request.Host.Port != localPort)
-            return false;
-
         var origin = request.Headers.Origin;
         if (origin.Count != 0 && (origin.Count != 1 || origin[0] != $"http://{LoopbackHost}:{localPort}"))
             return false;

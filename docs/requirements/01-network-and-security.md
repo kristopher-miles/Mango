@@ -79,6 +79,8 @@ Trusted peer-originated requests carry authenticated node identity. Public reque
 
 **KEY-11 — I, Q07/Q18.** Recheck local key authority before starting queued work. On learning a revocation, reject new and queued work for that key and cancel active work under the accepted security-cancellation rule. Do not poll to renew authorization during long-running requests.
 
+**KEY-12 — C.** Allow browser clients from any origin, including extensions, to use every inference operation available on the chosen listener with a valid, appropriately scoped inference key. Preflight authorizes no work. Keep address and Host checks, local session restrictions, and peer and administrative protections in force. Return descriptive JSON for rejected requests without revealing secrets.
+
 ## Optional public HTTPS
 
 **PUBLIC-01 — C.** A node can expose authorized inference over public HTTPS when the user enables it. A public client need not join the tailnet or install Mango. Other peers remain privately reachable through the ingress.

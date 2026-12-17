@@ -137,6 +137,11 @@ internal static partial class PeerChecks
             await Local(http, ingress, "public-ingress", new PublicIngressUpdate(false, port, null, null, initialIngress), expected: 409);
             await Local(http, ingress, "public-ingress", new PublicIngressSettings(true, port, null, null), expected: 204);
             var upstream = $"http://127.0.0.1:{port}";
+            await BrowserRequest(http, upstream + "/v1/models", key, origin: WebOrigin);
+            await BrowserRequest(http, upstream + "/v1/chat/completions", preflight: "POST");
+            await BrowserRequest(http, upstream + "/v1/chat/completions", body: new { }, expected: 401);
+            await BrowserRequest(http, upstream + "/v1/network/capacity", preflight: "GET", expected: 404, cors: false);
+            await BrowserRequest(http, upstream + "/peer/admin/login", preflight: "POST", expected: 404, cors: false);
             using var rootKey = RSA.Create(2048);
             using var rootCertificate = CreateRoot(rootKey);
             using var serverKey = RSA.Create(2048);

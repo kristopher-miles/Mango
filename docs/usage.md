@@ -74,6 +74,12 @@ Give compatible deployments the same alias to serve requests on either host. Cha
 
 An exact provider model name has one set of capability ratings across the enrolled network. A matching deployment automatically uses those ratings. Edit an alias's own ratings in Serving under **Alias ratings**. An alias rating applies to the alias and leaves the exact models' ratings intact.
 
+## Browser inference
+
+Websites and browser extensions can use any inference operation available on the selected listener. Supply an inference key in the `Authorization: Bearer <key>` header on each request. For example, a translator that sends images in chat needs **Chat** and **Image input**. Give each trusted client its own key with the scopes it needs. Keep the key out of published client code.
+
+Mango accepts cross-origin requests without cookies. Use the default Fetch credentials mode or `credentials: "omit"`. A browser can send an `OPTIONS` preflight without a key. The actual request still requires authorization. A rejected key returns HTTP 401 and insufficient scope returns HTTP 403. Read `error.message` in the JSON response for details. The dashboard session remains local and browser inference access grants no administrative rights.
+
 ## Network activity and capacity
 
 Open **Activity** for time-based charts of network demand, available serving slots, and reported prompt and output token throughput. **Composite** aligns the fleet charts and contributor comparisons on one timeline. **Split** shows the contributor histories in individual tiles. Inspect a node for its resource readings, loaded models, and request paths. Each GPU's VRAM is plotted separately. Token rates use the usage reported when requests complete. The charts begin sampling when Activity opens and show gaps across missing observations. **Requests** contains the request list and retained history. Set the Activity refresh interval and first-class rating threshold in Settings. Mango queries the network while Activity is visible or when a client requests these statistics.

@@ -47,6 +47,7 @@ internal static partial class PeerChecks
         }
         finally { Console.SetOut(output); }
         Console.WriteLine("Peer checks passed on the live Windows Tailscale interface with two Mango instances.");
+        Console.WriteLine("Browser preflight, keyed inference, image scopes, error responses and admin isolation checks passed.");
         Console.WriteLine("One-time pairing authorization, expiry, persistence and replay checks passed.");
         Console.WriteLine("Node administration password and code login, revocation, and HTTPS isolation checks passed.");
         Console.WriteLine("Shared alias checks passed for mixed context, vision, and concurrent host use.");
@@ -245,6 +246,7 @@ internal static partial class PeerChecks
             var messages = new[] { new { role = "user", content = "hello" } };
             var nativeChat = new { model = FixtureModel, messages };
             await Request(http, HttpMethod.Post, first.TailAddress + "/v1/chat/completions", key, nativeChat);
+            await CheckBrowserInferenceAsync(http, first, key, nativeChat);
             var edit = new { id = deployment, alias = "shared-fixture", ratings = new { reasoning = 4 }, revision = 0 };
             await Local(http, first, "providers/models", edit, expected: 403);
             await Local(http, first, "providers/models", edit, firstAdmin, expected: 204);
@@ -281,13 +283,16 @@ internal static partial class PeerChecks
             var activeId = activeKey.GetProperty("key").GetProperty("id").GetGuid();
             using (var stream = new HttpRequestMessage(HttpMethod.Post, first.TailAddress + "/v1/chat/completions"))
             {
+                stream.Headers.Add("Origin", WebOrigin);
                 stream.Headers.Authorization = new AuthenticationHeaderValue("Bearer", activeSecret);
                 stream.Content = JsonContent.Create(new { chat.model, chat.messages, stream = true }, options: Json);
                 using var started = await http.SendAsync(stream, HttpCompletionOption.ResponseHeadersRead);
-                Check(started.IsSuccessStatusCode, "key starts an active provider stream");
+                Check(started.IsSuccessStatusCode && started.Headers.GetValues("Access-Control-Allow-Origin").Single() == "*",
+                    "a keyed browser request starts a readable provider stream");
                 await Local(http, second, $"network/keys/{activeId}", admin: secondAdmin, method: HttpMethod.Delete);
                 await stoppedStream.Task.WaitAsync(TimeSpan.FromSeconds(5));
                 await Request(http, HttpMethod.Get, first.LocalAddress + "/v1/models", activeSecret, expected: 401);
+                await BrowserRequest(http, first.TailAddress + "/v1/models", activeSecret, expected: 401);
             }
             await TestReroutesAsync(http, first, second, firstAdmin, secondAdmin, key);
             const string rotated = "Mango rotated master password";

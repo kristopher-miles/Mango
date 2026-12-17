@@ -49,6 +49,9 @@ internal static class WebUiChecks
         Check((await page.Content.ReadAsStringAsync()).Contains("Mango · Webchat"), "dedicated Webchat listener serves the studio");
         using var api = await http.GetAsync(new Uri(origin, "/v1/models"));
         Check(api.StatusCode == System.Net.HttpStatusCode.Unauthorized, "Webchat requires an inference key even with a console token");
+        await PeerChecks.BrowserRequest(http, new Uri(origin, "/v1/models").AbsoluteUri, expected: 401);
+        await PeerChecks.BrowserRequest(http, new Uri(origin, "/v1/chat/completions").AbsoluteUri, preflight: "POST");
+        await PeerChecks.BrowserRequest(http, origin.AbsoluteUri, expected: 403, cors: false);
         using var admin = await http.GetAsync(new Uri(origin, "/api/local/settings"));
         Check(admin.StatusCode == System.Net.HttpStatusCode.NotFound, "Webchat cannot serve administration");
         using var conflict = await http.PutAsJsonAsync(settings, new WebChatUpdate(off, off));

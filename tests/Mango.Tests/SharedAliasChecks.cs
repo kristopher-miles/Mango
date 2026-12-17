@@ -82,14 +82,23 @@ internal static partial class PeerChecks
             max_tokens = 8192
         });
         Check(Served(toolReply) == smallId, "a scoped chat request with client tools can be forwarded to the capable alias host");
-        var picture = await Request(http, HttpMethod.Post, small.LocalAddress + "/v1/chat/completions", small.Session, new
+        var imageChat = new
         {
             model = alias,
             messages = new[] { new { role = "user", content = new[] { new { type = "image_url", image_url = new { url = "data:image/png;base64,AAAA" } } } } },
             max_tokens = 16
-        });
+        };
+        var picture = await Request(http, HttpMethod.Post, small.LocalAddress + "/v1/chat/completions", small.Session, imageChat);
         Check(Served(picture) == largeId, "image input goes only to the capable deployment");
         Check(large.Network.SampleLocalSlotUsage() == 0.5, "the active chat fills one of the two local model slots");
+        var endpoint = small.TailAddress + "/v1/chat/completions";
+        await BrowserRequest(http, endpoint, key, imageChat, expected: 403);
+        var vision = await Local(http, small, "network/keys", new
+        {
+            name = "browser-vision", priority = "normal", scopes = new[] { "chat", "imageInput" }, neverExpires = true
+        }, await Unlock(http, small, Password), method: HttpMethod.Post);
+        Check(Served(await BrowserRequest(http, endpoint, vision.GetProperty("secret").GetString(), imageChat)) == largeId,
+            "an extension can send image chat with both required scopes");
         var longInput = new string('x', 220_000);
         Check(Served(await Chat(longInput)) == largeId && await Started(longInput) == largeId,
             "the larger context handles long text without trying the smaller deployment");

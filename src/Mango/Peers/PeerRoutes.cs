@@ -80,10 +80,9 @@ internal static class PeerRoutes
             var request = context.Request;
             if (!addresses.Contains(context.Connection.LocalIpAddress) || !Tailnet.Contains(context.Connection.RemoteIpAddress) ||
                 request.Host.Port != port || !IPAddress.TryParse(request.Host.Host.Trim('[', ']'), out var host) ||
-                !host.Equals(context.Connection.LocalIpAddress) || request.Headers.Origin.Count != 0 ||
-                request.Headers.ContainsKey("Sec-Fetch-Site"))
+                !host.Equals(context.Connection.LocalIpAddress))
             {
-                context.Response.StatusCode = 403;
+                await RejectAsync(context, 403, "The source address or Host header is not allowed on this Tailscale listener.");
                 return;
             }
             context.Response.Headers.CacheControl = "no-store";
@@ -92,9 +91,14 @@ internal static class PeerRoutes
                 await peers.InferenceAsync(context, next, localSession: false);
                 return;
             }
+            if (request.Headers.Origin.Count != 0 || request.Headers.ContainsKey("Sec-Fetch-Site"))
+            {
+                await RejectAsync(context, 403, "Browser requests on this listener are limited to inference.");
+                return;
+            }
             if (!request.Path.StartsWithSegments("/peer"))
             {
-                context.Response.StatusCode = 404;
+                await RejectAsync(context, 404, "Unknown Mango endpoint.");
                 return;
             }
             context.Response.Headers[PeerNetwork.ReleaseHeader] = peers.Release.Wire;
@@ -102,7 +106,7 @@ internal static class PeerRoutes
             {
                 if (MangoRelease.Parse(request.Headers[PeerNetwork.ReleaseHeader].ToString())?.Window != peers.Release.Window)
                 {
-                    context.Response.StatusCode = 426;
+                    await RejectAsync(context, 426, "A compatible Mango release is required.");
                     return;
                 }
                 if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } adminLimit)
@@ -116,7 +120,7 @@ internal static class PeerRoutes
                 if (request.Path.Equals("/peer/enroll", StringComparison.OrdinalIgnoreCase) &&
                     MangoRelease.Parse(request.Headers[PeerNetwork.ReleaseHeader].ToString())?.Window != peers.Release.Window)
                 {
-                    context.Response.StatusCode = 426;
+                    await RejectAsync(context, 426, "A compatible Mango release is required.");
                     return;
                 }
                 if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
@@ -127,13 +131,13 @@ internal static class PeerRoutes
             var access = peers.Authenticate(request);
             if (access is null)
             {
-                context.Response.StatusCode = 401;
+                await RejectAsync(context, 401, "Peer authentication is required.");
                 return;
             }
             peers.SetResponseHeaders(context.Response);
             if (!peers.ObserveRelease(access.Node, request.Headers[PeerNetwork.ReleaseHeader].ToString()))
             {
-                context.Response.StatusCode = 426;
+                await RejectAsync(context, 426, "A compatible Mango release is required.");
                 return;
             }
             if (access.Notice is { } notice)
@@ -185,6 +189,19 @@ internal static class PeerRoutes
             await app.DisposeAsync();
             throw;
         }
+    }
+
+    internal static Task RejectAsync(HttpContext context, int status, string message)
+    {
+        context.Response.StatusCode = status;
+        context.Response.Headers.CacheControl = "no-store";
+        var type = status switch
+        {
+            401 or 403 => "authorization_error",
+            >= 500 => "server_error",
+            _ => "invalid_request_error"
+        };
+        return context.Response.WriteAsJsonAsync(new { error = new { message, type } }, context.RequestAborted);
     }
 
     internal static Task HandleAsync<T>(HttpContext context, Func<CancellationToken, Task<T>> action) =>

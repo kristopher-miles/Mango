@@ -141,11 +141,13 @@ internal sealed class WebChatHost(string directory, PeerNetwork peers) : IAsyncD
         {
             var req = context.Request;
             var remote = context.Connection.RemoteIpAddress;
+            var inference = req.Path.StartsWithSegments("/v1");
             if (remote is null || !IPAddress.IsLoopback(remote) && !IsLanAddress(remote) ||
-                !string.Equals(req.Host.Value, origin.Authority, StringComparison.OrdinalIgnoreCase) || req.Headers.Origin.Count > 0 &&
+                !string.Equals(req.Host.Value, origin.Authority, StringComparison.OrdinalIgnoreCase) ||
+                !inference && req.Headers.Origin.Count > 0 &&
                 req.Headers.Origin.ToString() != origin.GetLeftPart(UriPartial.Authority))
             {
-                context.Response.StatusCode = 403;
+                await PeerRoutes.RejectAsync(context, 403, "The source address, Host header or origin is not allowed on this Webchat listener.");
                 return;
             }
             context.Response.Headers.CacheControl = "no-store";
@@ -153,7 +155,7 @@ internal sealed class WebChatHost(string directory, PeerNetwork peers) : IAsyncD
                 "img-src 'self' blob:; media-src blob:; connect-src 'self'; frame-ancestors http://127.0.0.1:*; base-uri 'none'; form-action 'none'";
             context.Response.Headers["Referrer-Policy"] = "no-referrer";
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
-            if (req.Path.StartsWithSegments("/v1"))
+            if (inference)
                 await peers.InferenceAsync(context, next, localSession: false);
             else await next(context);
         });
