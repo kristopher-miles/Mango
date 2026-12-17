@@ -123,3 +123,7 @@ Synthetic providers must verify that first profiling and ordinary loads record a
 ## Generic inference conflict recovery
 
 A generic provider HTTP 409 with `Mango-Inference-Admission: rejected` confirms rejection before inference admission. A plain 409 must not authorize same-node admission recovery. Refresh authoritative inventory after settlement, try an eligible alternate before waiting, and retain the original attempt and deadline when retrying locally. Synthetic coverage must retire an instance between confirmation and admission, return 409, reload and verify exactly one accepted execution. A connection lost after submission, uncertain ownership or started client output must never use this recovery. Keep normal activity monitoring and active-model unload fences.
+
+## Interrupted Generic load recovery
+
+Cancel a submitted load during a model switch. Verify that inventory cannot overtake the load call and that a single empty response, rapid repeated checks, absent or malformed proof, failed inspection and late busy or unknown occupancy keep conflicting loads blocked. With simulated time, verify that demand on another endpoint wakes the blocking provider. Two fresh empty snapshots with explicit settlement a refresh interval apart must clear the catalog and resource holds and allow the next model to load exactly once without restarting Mango.

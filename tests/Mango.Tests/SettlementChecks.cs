@@ -37,17 +37,26 @@ internal static class SettlementChecks
         var yoloLoaded = false;
         var yoloLoads = 0;
         var yoloUnloads = 0;
+        object? loadsSettled = true;
+        object[] ordinaryInstances = [];
+        var inventoryFailed = false;
+        var inspections = 0;
         var removeDuringUnload = false;
         var submitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
         builder.WebHost.ConfigureKestrel(server => server.Listen(IPAddress.Loopback, 0));
         await using var fixture = builder.Build();
-        fixture.MapGet("/api/v1/models", () => new { models = new object[] {
-            new { key = "yolo-fixture", type = "llm", loaded_instances = yoloLoaded
-                ? new[] { new { id = "yolo-fixture", config = new { context_length = 4096 } } } : [] },
-            new { key = "ordinary-fixture", type = "llm", loaded_instances = Array.Empty<object>() }
-        } });
+        fixture.MapGet("/api/v1/models", () =>
+        {
+            Interlocked.Increment(ref inspections);
+            if (inventoryFailed) return Results.StatusCode(503);
+            return Results.Json(new { loads_settled = loadsSettled, models = new object[] {
+                new { key = "yolo-fixture", type = "llm", loaded_instances = yoloLoaded
+                    ? new[] { new { id = "yolo-fixture", config = new { context_length = 4096 } } } : [] },
+                new { key = "ordinary-fixture", type = "llm", loaded_instances = ordinaryInstances }
+            } });
+        });
         fixture.MapPost("/api/v1/models/load", async (HttpContext context) =>
         {
             using var body = await JsonDocument.ParseAsync(context.Request.Body, cancellationToken: context.RequestAborted);
@@ -78,7 +87,8 @@ internal static class SettlementChecks
         using var resources = new ResourceProtection(directory, settings, (_, _) => Sample(),
             () => ((ulong)(16 * gib), (ulong)(12 * gib)));
         await resources.InitializeAsync();
-        await using var providers = new ProviderCatalog(directory, resources);
+        var clock = new ProviderRecoveryChecks.MaintenanceClock();
+        await using var providers = new ProviderCatalog(directory, resources, clock);
         await providers.InitializeAsync();
         var local = await providers.ConfigureAsync(new(null, ProviderProfile.LlamaSingle, ProviderMode.Managed,
             $"http://127.0.0.1:{port}", null, false, executable, gguf), default);
@@ -120,7 +130,15 @@ internal static class SettlementChecks
 
         using var cancel = new CancellationTokenSource();
         var load = providers.ManageAsync(ordinary.Id, true, cancel.Token);
-        try { await submitted.Task.WaitAsync(TimeSpan.FromSeconds(10)); }
+        Task refresh;
+        try
+        {
+            await submitted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var before = Volatile.Read(ref inspections);
+            refresh = providers.RefreshAsync(managed.Id, default);
+            Check(!refresh.IsCompleted && before == Volatile.Read(ref inspections),
+                "inventory cannot overtake a load still in transport");
+        }
         finally { await cancel.CancelAsync(); }
         try
         {
@@ -128,8 +146,13 @@ internal static class SettlementChecks
             throw new InvalidOperationException("The submitted load unexpectedly settled.");
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested) { }
-        Check(providers.HasUnsettledLoad(ordinary.Id) && resources.HasWork(managed.Id),
-            "an ambiguous submitted load retains its settlement fence");
+        await refresh;
+        void CheckFenced(string reason) => Check(providers.HasUnsettledLoad(ordinary.Id) &&
+            providers.HasUnsettled(ordinary.Id) && resources.HasWork(managed.Id) &&
+            providers.View.Models.Single(model => model.Id == ordinary.Id).Busy, reason);
+        CheckFenced("the first empty proof can race late provider work");
+        await providers.RefreshAsync(managed.Id, default);
+        CheckFenced("back-to-back refreshes cannot confirm live cancellation");
         try
         {
             await providers.ManageAsync(yolo.Id, true, default);
@@ -137,6 +160,72 @@ internal static class SettlementChecks
         }
         catch (ProviderFailure error) when (error.Status == 409 && error.Code is null) { }
         Check(Volatile.Read(ref yoloLoads) == 2, "an ambiguous submission still fences the other group");
+
+        var interval = ProviderLimits.RefreshCoalesceInterval;
+        clock.Advance(interval);
+        ordinaryInstances = [new { id = "late", busy = true }];
+        await providers.RefreshAsync(managed.Id, default);
+        CheckFenced("late busy work invalidates the earlier empty proof");
+        ordinaryInstances = [new { id = "late" }];
+        await providers.RefreshAsync(managed.Id, default);
+        CheckFenced("a resident with unknown occupancy is not idle");
+        ordinaryInstances = [];
+        foreach (var invalid in new object?[] { null, false, "true" })
+        {
+            loadsSettled = invalid;
+            clock.Advance(interval);
+            await providers.RefreshAsync(managed.Id, default);
+            CheckFenced("missing, negative or malformed settlement cannot release a live load");
+        }
+        loadsSettled = true;
+        await providers.RefreshAsync(managed.Id, default);
+        CheckFenced("a new proof sequence starts after inconclusive inventory");
+        inventoryFailed = true;
+        clock.Advance(interval);
+        await providers.RefreshAsync(managed.Id, default);
+        CheckFenced("failed inventory cannot reuse cached proof");
+        await File.WriteAllTextAsync(gguf, "fixture inventory only");
+        using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var run = providers.RunAsync(lifetime.Token, refreshInventory: false);
+        async Task AwaitTimerAsync(TimeSpan delay)
+        {
+            while (!clock.HasTimer(delay)) await Task.Delay(10, lifetime.Token);
+        }
+        try
+        {
+            await AwaitTimerAsync(interval);
+            clock.Advance(ProviderLimits.ControlTimeout);
+            await AwaitTimerAsync(ProviderLimits.InventoryInterval);
+            CheckFenced("ending automatic retries cannot release an interrupted load");
+
+            // A request at another endpoint must wake the actual blocker even after retries stop.
+            inventoryFailed = false;
+            var context = new DefaultHttpContext();
+            context.Request.ContentType = "application/json";
+            context.Request.Body = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new {
+                model = removed.Model.NativeId, messages = new[] { new { role = "user", content = "fixture" } }
+            }));
+            using var payload = await InferenceRequest.ReadAsync(InferenceOperation.Chat, context.Request, lifetime.Token);
+            Check(providers.TryStart(payload, removed.Id).Status == AdmissionStatus.Wait,
+                "a cold request on a different endpoint waits behind the interrupted load");
+            await AwaitTimerAsync(interval);
+            clock.Advance(interval);
+            await AwaitTimerAsync(interval);
+            CheckFenced("the first fresh proof after failure schedules a follow-up on the interrupted endpoint");
+            clock.Advance(interval);
+            await AwaitTimerAsync(ProviderLimits.InventoryInterval);
+            Check(!providers.HasUnsettledLoad(ordinary.Id) && !providers.HasUnsettled(ordinary.Id) &&
+                !resources.HasWork(managed.Id) && !providers.View.Models.Single(model => model.Id == ordinary.Id).Busy,
+                "fresh settlement releases both catalog and resource holds without a restart");
+            await providers.ManageAsync(yolo.Id, true, lifetime.Token);
+            Check(Volatile.Read(ref yoloLoads) == 3 && providers.View.Models.Single(model => model.Id == yolo.Id).Eligible,
+                "the requested opposite-group model loads exactly once after settlement");
+        }
+        finally
+        {
+            await lifetime.CancelAsync();
+            await run;
+        }
     }
 
     private static async Task CheckAsync(string root, bool unload)

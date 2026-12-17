@@ -98,8 +98,13 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         }
     }
 
-    // A live canceled load can still be in transport, even when the provider is currently idle.
-    private readonly ConcurrentDictionary<string, bool> uncertainLoads = new();
+    // A live Generic load needs confirmation across fresh snapshots after cancellation.
+    private sealed class InterruptedLoad(long? liveGenericSince = null)
+    {
+        public long? LiveGenericSince { get; } = liveGenericSince;
+        public long? FirstEmptyAt { get; set; }
+    }
+    private readonly ConcurrentDictionary<string, InterruptedLoad> uncertainLoads = new();
     internal bool HasUnsettledLoad(string deployment) => uncertainLoads.ContainsKey(deployment);
     internal bool HasUnsettledWork(EndpointStatus endpoint) =>
         uncertainModels.Any(item => endpoint.ExclusiveHost || item.Value == endpoint.Id);
@@ -109,7 +114,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         if (adapters.ContainsKey(endpoint))
         {
             uncertainModels[deployment] = endpoint;
-            if (loading) uncertainLoads[deployment] = true;
+            if (loading) uncertainLoads[deployment] = new();
         }
     }
 
@@ -643,7 +648,9 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                     else
                     {
                         uncertainModels[id] = target.EndpointId;
-                        if (load) uncertainLoads[id] = false;
+                        if (load)
+                            uncertainLoads[id] = new(adapters[target.EndpointId] is LmStudioAdapter { Generic: true }
+                                ? clock.GetTimestamp() : null);
                         Publish();
                         SignalRefresh(target.EndpointId);
                     }
@@ -984,6 +991,10 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                 return new(AdmissionStatus.Wait, StartupWorkWait);
             }
             var otherModeBusy = OtherModeHasWork(snapshot, model);
+            // A cold request can be waiting on an interrupted load at a different endpoint.
+            if ((model.Instance is null || otherModeBusy) && !uncertainModels.IsEmpty)
+                foreach (var endpointId in uncertainModels.Values.Distinct())
+                    SignalRefresh(endpointId);
             if (model.Instance?.Busy == true || otherModeBusy) SignalRefresh(model.EndpointId);
             if (NeedsModeSwitch(snapshot, model) || otherModeBusy)
                 return new(AdmissionStatus.Wait, ModeSwitchWait);
@@ -1397,6 +1408,8 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
 
     private async Task RefreshOneAsync(Guid id, CancellationToken cancellation, bool settleOwnedExit = true, bool startupScan = false)
     {
+        var started = clock.GetTimestamp();
+        var inspected = false;
         try
         {
             var adapter = adapters[id];
@@ -1416,15 +1429,35 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
             foreach (var key in uncertainModels.Where(pair => pair.Value == id).Select(pair => pair.Key).ToArray())
             {
                 var model = result.Models.FirstOrDefault(model => model.Id == key);
-                var loading = uncertainLoads.TryGetValue(key, out var restored);
-                if ((!loading || restored && result.LoadsSettled) && (model is null || model.Instances.Length == 0) ||
-                    model is { Instances.Length: > 0 } && await ObserveIdleAsync(adapter, model, wait: false, cancellation))
+                var load = uncertainLoads.GetValueOrDefault(key);
+                bool settled;
+                if (model is { Instances.Length: > 0 })
+                {
+                    if (load is not null) load.FirstEmptyAt = null;
+                    // A second idle probe could see the instance disappear and mistake absence for idle.
+                    settled = load is not null && adapter is LmStudioAdapter { Generic: true }
+                        ? model.Instances.All(instance => instance.ConfirmedIdle)
+                        : await ObserveIdleAsync(adapter, model, wait: false, cancellation);
+                }
+                else if (load?.LiveGenericSince is not null)
+                {
+                    // The operation gate serializes inspection after LoadAsync unwinds, but the
+                    // server may still receive the canceled POST after the first empty snapshot.
+                    if (!result.LoadsSettled) load.FirstEmptyAt = null;
+                    else load.FirstEmptyAt ??= clock.GetTimestamp();
+                    settled = load.FirstEmptyAt is { } first &&
+                        clock.GetElapsedTime(first, started) >= ProviderLimits.RefreshCoalesceInterval;
+                }
+                else
+                    settled = load is null || result.LoadsSettled;
+                if (settled)
                 {
                     uncertainModels.TryRemove(key, out _);
                     uncertainLoads.TryRemove(key, out _);
                     resources?.ConfirmSettled(key);
                 }
             }
+            inspected = true;
         }
         catch (ProviderFailure error)
         {
@@ -1444,8 +1477,22 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                 foreach (var key in uncertainModels.Where(pair => pair.Value == id).Select(pair => pair.Key).ToArray())
                 {
                     uncertainModels.TryRemove(key, out _);
+                    uncertainLoads.TryRemove(key, out _);
                     resources?.ConfirmSettled(key);
                 }
+        }
+        finally
+        {
+            foreach (var (key, load) in uncertainLoads)
+            {
+                if (load.LiveGenericSince is not { } since || uncertainModels.GetValueOrDefault(key) != id)
+                    continue;
+                if (!inspected) load.FirstEmptyAt = null;
+                // Retry transient failures briefly without polling unsupported providers forever.
+                // Waiting demand also wakes the blocking endpoint, even after this initial window.
+                if (load.FirstEmptyAt.HasValue || clock.GetElapsedTime(since) < ProviderLimits.ControlTimeout)
+                    SignalRefresh(id);
+            }
         }
         Publish();
     }

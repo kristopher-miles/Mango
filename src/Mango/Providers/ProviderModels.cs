@@ -50,6 +50,7 @@ internal sealed record ProviderInstance(string Id, int? Context, int? Slots, str
     string? NativeGeneration = null, string? ConfigurationFingerprint = null)
 {
     public string ResourceFingerprint => ConfigurationFingerprint ?? Fingerprint;
+    internal bool ConfirmedIdle { get; init; }
 }
 
 internal sealed record ProviderModel(string Id, string NativeId, string ManagementId, string DisplayName,

@@ -7,7 +7,7 @@ internal sealed class LmStudioAdapter(HttpClient http, ProviderEndpoint endpoint
     Func<Uri, CancellationToken, Task<LmStudioDevices?>>? inspectDevices = null,
     Func<Uri, string, int?, CancellationToken, Task>? loadLocal = null) : ProviderAdapter(http, endpoint)
 {
-    private bool Generic => Endpoint.Profile == ProviderProfile.Generic;
+    internal bool Generic => Endpoint.Profile == ProviderProfile.Generic;
     public override bool TransparentInference => Generic;
     public override bool RejectsConflictsBeforeInference => Generic;
     private readonly HashSet<string> deviceAwareKeys = new(StringComparer.Ordinal);
@@ -53,7 +53,10 @@ internal sealed class LmStudioAdapter(HttpClient http, ProviderEndpoint endpoint
                         ProviderIdentity.Hash(Endpoint.Id.ToString("N"), key, id, version, variant,
                             config.ValueKind == JsonValueKind.Undefined ? null : config.GetRawText()),
                         Busy: Generic && instance.IsTrue("busy"),
-                        ConfigurationFingerprint: configuration);
+                        ConfigurationFingerprint: configuration)
+                    {
+                        ConfirmedIdle = Generic && instance.Get("busy").ValueKind == JsonValueKind.False
+                    };
                 }).ToArray();
             var (outputs, operations) = type switch
             {
