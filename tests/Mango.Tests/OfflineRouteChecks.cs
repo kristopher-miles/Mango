@@ -22,7 +22,7 @@ internal static class OfflineRouteChecks
         var clock = new ProviderRecoveryChecks.MaintenanceClock();
         using var handler = new Handler();
         await using var network = new PeerNetwork(directory, 53781, providers, settings, time: clock,
-            build: new("0.0.49", 1), peerHandler: handler);
+            build: new("0.0.54", 1), peerHandler: handler);
         await network.InitializeAsync();
         void Field(string name, object value) => typeof(PeerNetwork).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(network, value);
         Field("tailnet", new TailnetStatus("fixture-local", [IPAddress.Parse("100.64.0.1")], [], "fixture"));
@@ -61,6 +61,7 @@ internal static class OfflineRouteChecks
         var stalled = false;
         var confirmStop = false;
         var yieldRunning = false;
+        var yieldUnsupported = false;
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var stopChecks = 0;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -77,7 +78,7 @@ internal static class OfflineRouteChecks
             var response = new HttpResponseMessage(HttpStatusCode.OK);
             response.Headers.Add(PeerNetwork.NodeHeader, node.ToString("N"));
             response.Headers.Add(PeerNetwork.NetworkHeader, created.Identity.Id.ToString("N"));
-            response.Headers.Add("Mango-Release", network.Release.Wire);
+            response.Headers.Add("Mango-Release", "0.0.53/1");
             if (path.EndsWith("/ping")) response.StatusCode = HttpStatusCode.NoContent;
             else if (path.EndsWith("/update"))
             {
@@ -94,6 +95,11 @@ internal static class OfflineRouteChecks
                     options: PeerNetwork.Json);
             else if (path.EndsWith("/control") || path.EndsWith("/yield"))
             {
+                if (path.EndsWith("/yield") && yieldUnsupported)
+                {
+                    response.StatusCode = HttpStatusCode.NotFound;
+                    return response;
+                }
                 stopChecks++;
                 if (!confirmStop) throw new HttpRequestException("fixture uncertain owner");
                 response.Content = JsonContent.Create(new AttemptReply(path.EndsWith("/yield") && yieldRunning
@@ -224,6 +230,20 @@ internal static class OfflineRouteChecks
         resume.TrySetResult();
         await routed.WaitAsync(TimeSpan.FromSeconds(5));
         yieldRunning = false;
+        yieldUnsupported = true;
+        clock.Advance(TimeSpan.FromSeconds(161));
+        started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        resume = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        before = executions.Count;
+        routed = Chat();
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        clock.Advance(TimeSpan.FromSeconds(60));
+        await Task.Delay(100);
+        Check(!routed.IsCompleted && executions.Skip(before).SequenceEqual([exact]),
+            "a 0.0.53 peer without queue-only yield support retains ownership without replay");
+        resume.TrySetResult();
+        await routed.WaitAsync(TimeSpan.FromSeconds(5));
+        yieldUnsupported = false;
         stalled = false;
         aliasSwap = false;
         typeof(PeerNetwork).GetMethod("RecordContact", BindingFlags.Instance | BindingFlags.NonPublic)!
@@ -250,7 +270,7 @@ internal static class OfflineRouteChecks
         await network.OfferReturningPeerUpdateAsync(exact);
         network.ObserveRelease(alias, "0.0.48/2");
         await network.OfferReturningPeerUpdateAsync(alias);
-        Check(offers.SequenceEqual([new UpdateOffer("0.0.49"), new UpdateOffer("0.0.49", 15)]),
+        Check(offers.SequenceEqual([new UpdateOffer("0.0.54"), new UpdateOffer("0.0.54", 15)]),
             "returning compatible peers receive one verification and queue offer per retry window");
         network.ObserveRelease(alias, network.Release.Wire);
         Field("snapshot", new PeerSnapshot(network.Snapshot.Disk with { Records = records }, network.Snapshot.Token));
