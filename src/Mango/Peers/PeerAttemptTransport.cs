@@ -94,6 +94,15 @@ internal sealed partial class PeerNetwork
             ReceiveAdvice(AuthenticatedNode(context), input);
             return Results.NoContent();
         });
+        routes.MapPost("/inference/yield", async (AttemptControl input, HttpContext context) =>
+        {
+            if (input.Attempt == Guid.Empty || input.FenceMilliseconds is not (>= 0 and <= MaxQueueMilliseconds))
+                return Results.BadRequest();
+            if (input.ServingEpoch != schedulingEpoch)
+                return Results.Json(new AttemptReply(AttemptState.Uncertain), Json);
+            return Results.Json(await serving.StatusAsync(AuthenticatedNode(context), input.Attempt,
+                clock.GetUtcNow().AddMilliseconds(input.FenceMilliseconds.Value), context.RequestAborted, waitingOnly: true), Json);
+        });
     }
 
     private static Guid AuthenticatedNode(HttpContext context) => ((PeerAuthentication)context.Items[typeof(PeerAuthentication)]!).Node;
@@ -353,6 +362,29 @@ internal sealed partial class PeerNetwork
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
         return new(AttemptState.Uncertain, 502, "Mango could not confirm that the remote inference stopped.");
+    }
+
+    private async Task YieldWaitingAttemptAsync(Guid destination, AttemptTicket ticket, CancellationTokenSource responseWait)
+    {
+        try
+        {
+            var remaining = ticket.QueueUntil - clock.GetUtcNow();
+            if (remaining <= TimeSpan.Zero) return;
+            var current = Snapshot;
+            AttemptReply? result = null;
+            if (destination == current.Self?.Id)
+                result = await serving.StatusAsync(destination, ticket.Attempt, ticket.QueueUntil, stopping.Token, waitingOnly: true);
+            else if (current.Nodes.TryGetValue(destination, out var peer))
+                result = (await SendAsync<AttemptReply>(current, peer, "inference/yield",
+                    new AttemptControl(ticket.Attempt, (int)Math.Clamp(remaining.TotalMilliseconds, 0, MaxQueueMilliseconds), ticket.ServingEpoch),
+                    stopping.Token, timeout: TimeSpan.FromSeconds(7), recordContact: false))?.Body;
+            // Missing support, running work and uncertain ownership all keep the
+            // original transport alive. Only a settled yield permits rerouting.
+            if (result is { State: AttemptState.Rejected or AttemptState.Stopped or AttemptState.Failed })
+                CancelResponseWait(responseWait);
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
     }
 
     private static T? Decode<T>(string value) where T : class

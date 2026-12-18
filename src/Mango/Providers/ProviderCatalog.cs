@@ -903,6 +903,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         {
             null => "The deployment is missing from the provider inventory.",
             { ServingDisabled: true } => "Serving is disabled for this deployment.",
+            _ when model.Model.ServingUnavailable is { } reason => reason,
             _ when !model.AcceptsIdentifier(shape.Alias) => "The deployment no longer serves this name.",
             _ when !model.Model.Installed => "The provider has not confirmed the model is installed.",
             _ when !model.Model.Operations.Contains(shape.Operation) => "The deployment does not support this inference operation.",

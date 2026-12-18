@@ -34,6 +34,19 @@ A Windows host must register its management icon in the notification area before
 The owner confirmed that browser clients, including extensions, can call any supported inference operation with a valid key and the required scopes. Administration keeps its existing authentication and origin checks. Rejections must explain the reason in JSON. See KEY-12 and AC-52.
 
 ## Main changes in the original questionnaire
+## External activity and queue recovery · December 18, 2026
+
+The owner clarified that sustained external CPU or GPU activity withdraws the
+whole host across all GPUs. Attributable Mango inference on one GPU does not
+withdraw another GPU. Provider lane readiness also limits advertised capacity
+below the host cutoff; online inventory and unloaded state alone do not prove
+readiness. Do not infer a historical cutoff crossing without samples.
+
+A stalled pre-inference alias queue can yield to another eligible host even when
+that host requires a model swap. Obtain an atomic queue-only yield and settlement
+before moving ownership, preserve the original deadline, fence late submissions,
+and never replay after output. Running inference stays with its execution owner.
+Older peers without queue-only yield support retain their original attempt.
 
 - Windows first; other peer operating systems later, with API clients unrestricted by operating system.
 - Trusted single-owner peers, eventual newest-wins configuration, request-carried hashes, and no quorum or routine online-map probes.

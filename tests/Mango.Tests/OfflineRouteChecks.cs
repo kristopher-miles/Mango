@@ -50,6 +50,7 @@ internal static class OfflineRouteChecks
         var offline = true;
         string? aliasInstance = null;
         var aliasBusy = false;
+        var aliasSwap = false;
         var delayAlias = false;
         var warmWait = 0;
         var ineligible = false;
@@ -59,6 +60,8 @@ internal static class OfflineRouteChecks
         var failedLoad = false;
         var stalled = false;
         var confirmStop = false;
+        var yieldRunning = false;
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var stopChecks = 0;
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var forwarded = new List<(Guid Request, int Age, int Remaining)>();
@@ -85,14 +88,16 @@ internal static class OfflineRouteChecks
             }
             else if (path.EndsWith("/eligible"))
                 response.Content = JsonContent.Create(new PlacementCheckReply(node != exact || !ineligible, Busy: node == exact ? busy : aliasBusy,
+                    Displaces: node == alias && aliasSwap,
                     Loaded: node == alias && aliasInstance is not null, PlacementEpoch: node == alias ? aliasInstance : null,
                     Reason: node == exact && ineligible ? "The fixture refused this request's structured response." : null),
                     options: PeerNetwork.Json);
-            else if (path.EndsWith("/control"))
+            else if (path.EndsWith("/control") || path.EndsWith("/yield"))
             {
                 stopChecks++;
                 if (!confirmStop) throw new HttpRequestException("fixture uncertain owner");
-                response.Content = JsonContent.Create(new AttemptReply(AttemptState.Stopped), options: PeerNetwork.Json);
+                response.Content = JsonContent.Create(new AttemptReply(path.EndsWith("/yield") && yieldRunning
+                    ? AttemptState.Running : AttemptState.Stopped), options: PeerNetwork.Json);
             }
             else if (path.EndsWith("/Chat"))
             {
@@ -120,7 +125,7 @@ internal static class OfflineRouteChecks
                 if (node == exact && stalled)
                 {
                     started.TrySetResult();
-                    await Task.Delay(System.Threading.Timeout.InfiniteTimeSpan, cancellation);
+                    await resume.Task.WaitAsync(cancellation);
                 }
                 if (uncertain) throw new HttpRequestException("fixture lost after execution");
                 response.Content = new StringContent("{\"id\":\"route-pass\"}", Encoding.UTF8, "application/json");
@@ -195,27 +200,34 @@ internal static class OfflineRouteChecks
         before = executions.Count;
         var priorStopChecks = stopChecks;
         stalled = true;
+        aliasSwap = true;
         confirmStop = true;
         var routed = Chat();
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         clock.Advance(TimeSpan.FromSeconds(60));
         var routedLog = await routed.WaitAsync(TimeSpan.FromSeconds(5));
-        Check(executions.Skip(before).SequenceEqual([exact, alias]) && stopChecks == priorStopChecks + 1 &&
+        Check(executions.Skip(before).SequenceEqual([exact, alias]) && stopChecks >= priorStopChecks + 1 &&
             forwarded[^2].Request == forwarded[^1].Request && forwarded[^1].Age == 60_000 &&
             forwarded[^1].Remaining == forwarded[^2].Remaining - 60_000 &&
             routedLog!.Decisions.Any(decision => decision.Reason.Contains("no response progress", StringComparison.Ordinal)),
-            "a stalled attempt is fenced before reroute and the next peer receives the original deadline");
-        confirmStop = false;
+            "a stalled attempt is fenced before reroute to an alternate requiring a swap and preserves the original deadline");
+        yieldRunning = true;
         clock.Advance(TimeSpan.FromSeconds(161));
         started = new(TaskCreationOptions.RunContinuationsAsynchronously);
         before = executions.Count;
         routed = Chat();
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         clock.Advance(TimeSpan.FromSeconds(60));
-        try { await routed.WaitAsync(TimeSpan.FromSeconds(5)); throw new InvalidOperationException("expected uncertain stop"); }
-        catch (ProviderFailure error) when (error.Status == 502) { }
-        Check(executions.Skip(before).SequenceEqual([exact]), "a stalled submission with no confirmed stop must not execute twice");
+        await Task.Delay(100);
+        Check(!routed.IsCompleted && executions.Skip(before).SequenceEqual([exact]),
+            "running inference is not cancelled or duplicated by a queue progress watchdog");
+        resume.TrySetResult();
+        await routed.WaitAsync(TimeSpan.FromSeconds(5));
+        yieldRunning = false;
         stalled = false;
+        aliasSwap = false;
+        typeof(PeerNetwork).GetMethod("RecordContact", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .Invoke(network, [exact, false, null]);
         var candidates = typeof(PeerNetwork).GetMethod("Candidates", BindingFlags.Instance | BindingFlags.NonPublic)!;
         var embedding = new InferenceShape(name, InferenceOperation.Embeddings, ["text"], false, false, 1, 0, 0, 1, 1, null, null);
         var catalog = records.Catalogs.Select(row => row with { Models = row.Models.Select(model => model with

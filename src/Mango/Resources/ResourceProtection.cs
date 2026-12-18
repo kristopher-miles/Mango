@@ -149,7 +149,7 @@ internal sealed partial class ResourceProtection : IDisposable
     public bool IsAvailable(Deployment model, EndpointStatus endpoint, InferenceOperation? requested = null)
     {
         lock (sync)
-            return ServingAllowed && !model.ServingDisabled && !model.Model.AmbiguousInstance && model.Model.Installed &&
+            return ServingAllowed && model.Model.ServingUnavailable is null && !model.ServingDisabled && !model.Model.AmbiguousInstance && model.Model.Installed &&
                 (model.Eligible || endpoint.Mode == ProviderMode.Managed && endpoint.CanLoad && model.Model.SupportsLoad) &&
                 Operations(model, endpoint).Any(operation => requested is null || operation == requested);
     }
@@ -162,6 +162,7 @@ internal sealed partial class ResourceProtection : IDisposable
             var available = IsAvailable(model, endpoint, requested);
             ServingReadiness State(string state, string reason, string? action = null) => new(state, reason, action, available);
             if (model.ServingDisabled) return State("disabled", "Serving is disabled for this model.");
+            if (model.Model.ServingUnavailable is { } unavailable) return State("provider", unavailable, "provider");
             if (model.Model.AmbiguousInstance) return State("device", "LM Studio did not report a uniquely addressable instance for this device.");
             if (!model.Online) return State("offline", "The provider is unreachable. Check its address, credential, and process.", "provider");
             if (!model.Model.Installed) return State("installation", "Install this model in its provider, then refresh the inventory.", "provider");

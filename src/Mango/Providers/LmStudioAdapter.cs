@@ -79,6 +79,8 @@ internal sealed class LmStudioAdapter(HttpClient http, ProviderEndpoint endpoint
                 mediaTokensPerItem: Generic ? row.Number("media_tokens_per_item") : null) with
             {
                 ReasoningEfforts = ReportedEfforts(row),
+                ServingUnavailable = Generic && row.Get("serving_available").ValueKind == JsonValueKind.False
+                    ? row.Text("serving_unavailable_reason") ?? "The provider cannot currently serve this model." : null,
                 NativeLoadPeak = Generic ? ReadLoadPeak(row.Get("load_peak_bytes")) : null,
                 NativePeakContext = Generic ? row.Get("load_peak_bytes").Number("context_length") : null
             });
@@ -243,6 +245,8 @@ internal sealed class LmStudioAdapter(HttpClient http, ProviderEndpoint endpoint
         {
             var key = row.Text("key");
             var instances = row.Get("loaded_instances");
+            if (row.Get("serving_available").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.True or JsonValueKind.False))
+                throw new ProviderFailure(502, "Generic serving_available must be boolean when supplied.");
             if (row.Get("media_tokens_per_item").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) &&
                 row.Number("media_tokens_per_item") is not (>= 1 and <= ProviderLimits.MaxContext))
                 throw new ProviderFailure(502, "Generic media_tokens_per_item must be a positive bounded token count.");

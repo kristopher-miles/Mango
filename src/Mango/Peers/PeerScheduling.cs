@@ -288,7 +288,12 @@ internal sealed partial class PeerNetwork
                     contextRejections?.ToArray());
                 var started = clock.GetTimestamp();
                 var result = new AttemptReply(AttemptState.Uncertain, 503, "The attempt ended without a confirmed result.");
-                using var noResponse = tryOtherHost && remaining > TimeSpan.FromSeconds(2) ? new CancellationTokenSource() : null;
+                // Recovery may use an eligible cold alternate that needs a swap. Keep
+                // TryOtherHost's immediate-start semantics separate from this watchdog.
+                var recoverableAlternate = choices.Any(other => other.Node != choice.Node &&
+                    !other.ContextTooSmall && !tried.Contains((other.Node, other.Deployment)) &&
+                    !unreachable.ContainsKey(other.Node));
+                using var noResponse = recoverableAlternate && remaining > TimeSpan.FromSeconds(2) ? new CancellationTokenSource() : null;
                 using var attemptWait = noResponse is null ? null : CancellationTokenSource.CreateLinkedTokenSource(cancellation, noResponse.Token);
                 var attemptCancellation = attemptWait?.Token ?? cancellation;
                 if (noResponse is not null)
@@ -297,7 +302,7 @@ internal sealed partial class PeerNetwork
                     var timer = clock.CreateTimer(_ =>
                     {
                         if (Interlocked.Exchange(ref responded, 1) == 0)
-                            CancelResponseWait(noResponse);
+                            _ = YieldWaitingAttemptAsync(choice.Node, ticket, noResponse);
                     }, null,
                         TimeSpan.FromSeconds(Math.Min(choice.Loaded ? WarmResponseSeconds : ColdResponseSeconds, remaining.TotalSeconds / 3)),
                         Timeout.InfiniteTimeSpan);
@@ -384,7 +389,7 @@ internal sealed partial class PeerNetwork
                 if (result is { State: AttemptState.Failed, Status: 422, Reason: ProviderAdapter.ContextLimitExceeded, Epoch: { } epoch } &&
                     new ContextRejection(choice.Node, choice.Deployment, epoch) is { Valid: true } rejection)
                     (contextRejections ??= []).Add(rejection);
-                if (result.Deferred && tryOtherHost) deferred ??= destination;
+                if (result.Deferred && recoverableAlternate) deferred ??= destination;
                 if (result.Unreachable)
                     unreachable[choice.Node] = (origins, choice.ServingEpoch);
                 if (!result.Retryable)

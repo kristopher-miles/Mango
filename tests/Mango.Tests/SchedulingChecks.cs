@@ -280,6 +280,8 @@ internal static class SchedulingChecks
         using var disconnect = new CancellationTokenSource();
         var active = queue.SubmitAsync(work, disconnect.Token);
         await backend.Started("running");
+        Check((await queue.StatusAsync(Origin, work.Ticket.Attempt, work.Ticket.QueueUntil, default, waitingOnly: true)).State == AttemptState.Running &&
+            !active.IsCompleted, "queue-only yield cannot cancel running inference");
         var duplicate = await queue.SubmitAsync(work, default).WaitAsync(Timeout);
         Check(duplicate.State == AttemptState.Uncertain && !duplicate.Retryable, "duplicate submission cannot run or retry active work");
         var timeout = await Work("deadline", "small", expires: DateTimeOffset.UtcNow.AddMilliseconds(100));
@@ -287,6 +289,11 @@ internal static class SchedulingChecks
         Check(expired.Status == 504 && !backend.DidStart("deadline"), "queue timer expires without polling or starting work");
 
         var pending = await Work("queued", "small");
+        var yield = await Work("yield before inference", "small");
+        var yielding = queue.SubmitAsync(yield, default);
+        var yielded = await queue.StatusAsync(Origin, yield.Ticket.Attempt, yield.Ticket.QueueUntil, default, waitingOnly: true);
+        Check(yielded.Retryable && (await yielding.WaitAsync(Timeout)).Retryable && !backend.DidStart("yield before inference") &&
+            (await queue.SubmitAsync(yield, default)).Retryable, "queue-only yield settles and fences late replay before inference");
         using var queuedDisconnect = new CancellationTokenSource();
         var waiting = queue.SubmitAsync(pending, queuedDisconnect.Token);
         await queuedDisconnect.CancelAsync();

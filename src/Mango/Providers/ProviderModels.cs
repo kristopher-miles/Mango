@@ -62,6 +62,7 @@ internal sealed record ProviderModel(string Id, string NativeId, string Manageme
     int? ReportedMediaTokensPerItem = null, int? PreparedContext = null, string? PreparedConfiguration = null)
 {
     public string[]? ReasoningEfforts { get; init; }
+    public string? ServingUnavailable { get; init; }
     [JsonIgnore] public Mango.Resources.LoadPeak? NativeLoadPeak { get; init; }
     [JsonIgnore] public int? NativePeakContext { get; init; }
     [JsonIgnore] public string? LocalLoadPath { get; init; }
@@ -95,7 +96,7 @@ internal sealed record Deployment(Guid EndpointId, ProviderModel Model, ModelOpt
     public string EmbeddingSpace => Options.EmbeddingFamily is { } family ? $"family:{family}" : Id;
     public bool ServingDisabled => Options.ServingOverride is { } enabled ? !enabled
         : Options.ServingDisabled || Model.Origin == ModelOrigin.LmLink;
-    public bool Eligible => !ServingDisabled && Online && Model.Installed && !Model.AmbiguousInstance &&
+    public bool Eligible => !ServingDisabled && Model.ServingUnavailable is null && Online && Model.Installed && !Model.AmbiguousInstance &&
         Instance is not null && Model.Operations.Length != 0;
     public bool Available => Eligible && !Busy && Instance is { Busy: false };
 }

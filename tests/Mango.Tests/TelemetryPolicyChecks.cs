@@ -17,6 +17,12 @@ internal static class TelemetryPolicyChecks
         await using var providers = new ProviderCatalog(directory, resources);
         await providers.InitializeAsync();
         var failures = new List<string>();
+        var internalOnly = WindowsObservation.ExternalGpuUse([
+            new(10, "3090/compute", 100), new(11, "2060/compute", 0)], new HashSet<int> { 10, 11 });
+        var withUnity = WindowsObservation.ExternalGpuUse([
+            new(10, "3090/compute", 100), new(20, "2060/3d", 97)], new HashSet<int> { 10 });
+        if (internalOnly != 0 || withUnity != 97)
+            failures.Add("Windows GPU attribution mixed managed inference with external Unity on another GPU.");
         if (!resources.ServingAllowed) failures.Add("No-hold Contributor waits for a first observation.");
         await resources.SampleAndApplyAsync(() => providers.View, default);
         if (!resources.ServingAllowed) failures.Add("First missing report still leaves startup contribution blocked.");
@@ -63,7 +69,7 @@ internal static class TelemetryPolicyChecks
             if (manual.ServingAllowed || manual.Status.State == ContributionState.Contributor)
                 failures.Add("Unavailable observation cleared an operator leech hold.");
         }
-        foreach (var scenario in new[] { "cpu-only", "gpu-only", "unattributed" })
+        foreach (var scenario in new[] { "cpu-only", "gpu-only", "unattributed", "internal-gpu" })
         {
             var partialDirectory = Directory.CreateDirectory(Path.Combine(root, "partial-activity-" + scenario)).FullName;
             using var partial = new ResourceProtection(partialDirectory, settings, (_, _) => Sample(0),
@@ -73,14 +79,17 @@ internal static class TelemetryPolicyChecks
             for (var i = 0; i < 6; i++)
             {
                 partial.ApplyObservation(Sample(100) with {
-                    ExternalCpu = scenario == "gpu-only" ? null : 100,
-                    ExternalGpu = scenario == "cpu-only" ? null : 100,
+                    ExternalCpu = scenario == "internal-gpu" ? 0 : scenario == "gpu-only" ? null : 100,
+                    ExternalGpu = scenario == "internal-gpu" ? internalOnly : scenario == "cpu-only" ? null : withUnity,
+                    TotalGpu = 100,
                     WorkerAttribution = scenario != "unattributed" });
                 clock.Advance(2);
             }
-            if (scenario == "unattributed" ? partial.Status.State != ContributionState.Contributor
+            if (scenario is "unattributed" or "internal-gpu" ? partial.Status.State != ContributionState.Contributor
                 : partial.Status.State != ContributionState.Withdrawing)
                 failures.Add("Partial measured external activity policy failed: " + scenario);
+            if (scenario == "gpu-only" && partial.ServingAllowed)
+                failures.Add("External load did not withdraw the entire host.");
         }
         foreach (var failure in failures) Console.WriteLine("POLICY GAP: " + failure);
         if (failures.Count != 0) throw new InvalidOperationException("Telemetry policy edge regressions failed: " + failures.Count);

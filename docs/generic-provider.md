@@ -4,6 +4,18 @@ A hosting program can serve as a Mango provider by exposing its installed models
 
 ## Connect the host
 
+Each Generic model may report `serving_available` (boolean) and
+`serving_unavailable_reason` (text) in `/api/v1/models`. Report false when its
+assigned worker or GPU lane cannot accept inference or a load, including a lane
+suspended for external work. Mango excludes that model from placement and peer
+capacity even when it is unloaded and the host activity cutoff has not been met.
+Omission preserves existing provider behavior. Loaded-instance `busy` describes
+occupancy; it does not describe readiness of an unloaded model. Providers sharing
+multiple GPU lanes must report each model's actual eligible lane readiness, keep
+independent lanes available during Mango inference, and refresh inventory when
+readiness changes. The provider must still reject an admission race before
+inference with the existing admission rejection contract.
+
 Run the provider independently on the Windows machine that owns the models. Bind it to a loopback origin such as `http://127.0.0.1:12345` and serve the routes below at the origin root. Mango accepts loopback HTTP or HTTPS and requires HTTPS for a non-loopback origin. When the provider requires authentication, accept the same `Authorization: Bearer <token>` header on inventory, lifecycle, and inference requests. Mango stores the token on the owning node. Use an HTTP server that accepts chunked request bodies as well as bodies with `Content-Length`. Mango can send HTTP/1.1 requests using `Transfer-Encoding: chunked`.
 
 In Mango, open **Providers and models**, choose **Generic endpoint**, enter the origin and any bearer token, then choose **Managed** and save. **Attached** permits inventory and inference on loaded models. The hosting program owns its process and exposes model load and unload over HTTP.

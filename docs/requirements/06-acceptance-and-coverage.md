@@ -1,5 +1,16 @@
 # Mango acceptance and specification coverage
 
+December 18 queue and activity regressions: with simulated time, stall an alias
+attempt before inference and offer an alternate requiring a swap. Confirm an
+atomic queue-only yield, one owner, a fenced late replay, and the original
+remaining deadline at the alternate. Refuse yield for running inference and
+uncertain or unsupported peers; never replay after output. Attribute Windows
+worker GPU activity separately from external Unity activity on another GPU.
+Sustained attributable external CPU or GPU load withdraws the entire host while
+internal-only inference leaves contribution available. Below the cutoff, an
+explicit provider lane suspension excludes its unloaded models from readiness
+and placement without excluding an independent eligible lane.
+
 These are acceptance scenarios. Qualification requires recorded results on the relevant providers and hardware. The serving-boundary scenarios track the November 21, 2026 decision.
 
 ## Acceptance scenarios

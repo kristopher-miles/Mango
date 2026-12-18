@@ -127,8 +127,7 @@ internal sealed class WindowsObservation : IDisposable
             previousWorkers.Add(sample.Key, sample.Value);
 
         var externalGpu = attributed && stableWorkers && gpuSample.Engines is { } engines
-            ? engines.Where(item => !allIds.Contains(item.Process)).GroupBy(item => item.Engine)
-                .Select(group => Math.Clamp(group.Sum(item => item.Percent), 0, 100)).DefaultIfEmpty().Max() : (double?)null;
+            ? ExternalGpuUse(engines, allIds) : (double?)null;
         var totalGpu = gpuSample.Devices.Length > 0 && gpuSample.Engines is { } allEngines
             ? allEngines.GroupBy(item => item.Engine)
                 .Select(group => Math.Clamp(group.Sum(item => item.Percent), 0, 100)).DefaultIfEmpty().Max() : (double?)null;
@@ -145,6 +144,10 @@ internal sealed class WindowsObservation : IDisposable
 
     internal static bool StableWorkers(IEnumerable<(int Id, long Start)> before, IEnumerable<(int Id, long Start)> after) =>
         before.ToHashSet().SetEquals(after);
+
+    internal static double ExternalGpuUse(IEnumerable<GpuCounters.EngineUse> engines, ISet<int> workers) =>
+        engines.Where(item => !workers.Contains(item.Process)).GroupBy(item => item.Engine)
+            .Select(group => Math.Clamp(group.Sum(item => item.Percent), 0, 100)).DefaultIfEmpty().Max();
 
     private static bool IsAny(IPAddress address) => address.Equals(IPAddress.Any) || address.Equals(IPAddress.IPv6Any);
 

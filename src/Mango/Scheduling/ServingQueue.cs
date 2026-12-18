@@ -211,7 +211,8 @@ internal sealed class ServingQueue : IAsyncDisposable
         }
     }
 
-    public async Task<AttemptReply> StatusAsync(Guid origin, Guid attempt, DateTimeOffset? fenceUntil, CancellationToken cancellation)
+    public async Task<AttemptReply> StatusAsync(Guid origin, Guid attempt, DateTimeOffset? fenceUntil, CancellationToken cancellation,
+        bool waitingOnly = false)
     {
         Task<AttemptReply>? pending = null;
         AttemptReply state;
@@ -228,6 +229,10 @@ internal sealed class ServingQueue : IAsyncDisposable
                 return entry.State;
             }
             state = ConfirmSettlement(entry);
+            // Atomically refuse a progress-watchdog yield once execution owns the
+            // attempt. Normal cancellation retains its existing settlement path.
+            if (waitingOnly && state.State == AttemptState.Running)
+                return state;
             if (fenceUntil is not null && entry.Stop is { } source)
             {
                 _ = source.CancelAsync();

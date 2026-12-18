@@ -35,6 +35,7 @@ internal static class GenericProviderChecks
     {
         var directory = Directory.CreateDirectory(Path.Combine(root, "generic-provider")).FullName;
         await CheckDecisionAsync(directory);
+        await CheckServingReadinessAsync(root);
         await using var fixture = await StartFixtureAsync();
         await using var providers = new ProviderCatalog(directory);
         await providers.InitializeAsync();
@@ -167,7 +168,36 @@ internal static class GenericProviderChecks
             "ingress candidate selection cold-loads a decision with an unverified byte-based context estimate");
     }
 
-    private static async Task<WebApplication> StartFixtureAsync(bool decision = false)
+    private static async Task CheckServingReadinessAsync(string root)
+    {
+        var directory = Directory.CreateDirectory(Path.Combine(root, "generic-readiness")).FullName;
+        var settings = new SnapshotFile<LocalSettings>(Path.Combine(directory, "local-settings.json"), LocalSettings.Validate);
+        await settings.LoadAsync(new LocalSettings { Role = LocalRole.Contributor });
+        using var resources = new ResourceProtection(directory, settings);
+        await resources.InitializeAsync();
+        await using var fixture = await StartFixtureAsync(suspended: true);
+        await using var providers = new ProviderCatalog(directory, resources);
+        await providers.InitializeAsync();
+        var endpoint = await providers.ConfigureAsync(new(null, ProviderProfile.Generic, ProviderMode.Managed,
+            fixture.Urls.Single(), Token, false, null, null), default);
+        var paused = providers.View.Models.Single(model => model.Model.NativeId == "sample-a");
+        var idle = providers.View.Models.Single(model => model.Model.NativeId == "sample-b");
+        Check(resources.ServingAllowed && !resources.IsAvailable(paused, endpoint) && resources.IsAvailable(idle, endpoint),
+            "provider suspension excludes one unloaded lane while the other stays eligible below the host cutoff");
+        Check(resources.Readiness(paused, endpoint).Reason == "Unity owns this lane" && !paused.Eligible,
+            "provider suspension exposes its reason without changing owner role or thresholds");
+        var shape = new InferenceShape("sample-a", InferenceOperation.Chat, ["text"], false, false, 1, 0, 0, 1, 1, null, null);
+        Check(providers.Placement(shape, paused.Id) is null && providers.Placement(shape with { Alias = "sample-b" }, idle.Id) is not null,
+            "actual placement agrees with provider readiness for cold models");
+        await using var network = new PeerNetwork(directory, 0, providers, settings);
+        var observe = typeof(PeerNetwork).GetMethod("ObserveDeployment", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        var unavailable = (ObservedDeployment)observe.Invoke(network, [paused, providers.View])!;
+        var available = (ObservedDeployment)observe.Invoke(network, [idle, providers.View])!;
+        Check(unavailable.LocallyAvailable == false && unavailable.Readiness?.Reason == "Unity owns this lane" && available.LocallyAvailable == true,
+            "peer catalog propagates provider suspension and preserves the other lane");
+    }
+
+    private static async Task<WebApplication> StartFixtureAsync(bool decision = false, bool suspended = false)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -195,6 +225,7 @@ internal static class GenericProviderChecks
                     models = keys.Select(key => new
                     {
                         key, type = decision ? "decision" : "llm", capabilities = new { reasoning = new { allowed_options = new[] { "low", "high" } } },
+                        serving_available = !suspended || key != "sample-a", serving_unavailable_reason = "Unity owns this lane",
                         max_context_length = decision ? 4096 : 8192, size_bytes = 1048576,
                         loaded_instances = loaded is { } current && current.Key == key
                             ? new[] { new { id = current.Id, busy, config = new { context_length = current.Context, parallel = 1 } } }
