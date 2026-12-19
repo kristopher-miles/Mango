@@ -851,6 +851,8 @@ internal sealed partial class ResourceProtection
             model.Yolo == target.Model.Yolo).ToArray();
         if (residents.Length < target.Endpoint.MaxLoadedModels || residents.Any(model => model.Id == target.Model.Id))
             return;
+        if (ProviderCatalog.UsesProviderLanes(view, target.Model))
+            residents = residents.Where(model => model.Model.ResidencyLane == target.Model.Model.ResidencyLane).ToArray();
         var idle = residents.FirstOrDefault(model => model.Id != view.Selected && !model.Yolo && !model.Busy &&
             model.Instance is { Busy: false } && model.Model.SupportsUnload);
         if (!target.Endpoint.CanUnload || target.Endpoint.Profile == ProviderProfile.LmStudio || idle is null)

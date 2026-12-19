@@ -535,7 +535,8 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
             if (load && resources is not null)
             {
                 reservation = resources.TryAdmit(model, endpoint, new(operationKind, 1), ResourceWork.Load,
-                    profiling: benchmark.HasValue, additionalLoad: LocalResidents(View, model).Any()).Require();
+                    profiling: benchmark.HasValue, additionalLoad: LocalResidents(View, model).Any(),
+                    providerManagedFit: UsesProviderLanes(View, model)).Require();
             }
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellation,
                 reservation?.Cancellation ?? CancellationToken.None);
@@ -709,6 +710,16 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         snapshot.Models.Where(model => model.Id != target.Id && model.Instance is not null &&
             model.Model.Origin != ModelOrigin.LmLink && target.Model.Origin != ModelOrigin.LmLink);
 
+    // Lane promises apply only within one explicit provider-managed residency domain.
+    internal static bool UsesProviderLanes(CatalogView snapshot, Deployment target)
+    {
+        var endpoint = snapshot.Endpoints.First(item => item.Id == target.EndpointId);
+        return endpoint is { Profile: ProviderProfile.Generic, Mode: ProviderMode.Managed,
+                ExclusiveHost: false, MaxLoadedModels: > 0 } && target.Model.ResidencyLane is not null &&
+            LocalResidents(snapshot, target).All(model => model.EndpointId == target.EndpointId &&
+                model.Model.ResidencyLane is not null && !DifferentLocalMode(model, target));
+    }
+
     private Deployment[] RequiredReleases(CatalogView snapshot, Deployment target, InferenceOperation operationKind)
     {
         var residents = LocalResidents(snapshot, target).ToArray();
@@ -716,6 +727,8 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         if (otherMode.Length != 0 || target.Instance is not null) return otherMode;
         var endpoint = snapshot.Endpoints.First(item => item.Id == target.EndpointId);
         var sameProvider = residents.Where(item => item.EndpointId == endpoint.Id).ToArray();
+        if (UsesProviderLanes(snapshot, target))
+            return sameProvider.Where(item => item.Model.ResidencyLane == target.Model.ResidencyLane).ToArray();
         if (endpoint.MaxLoadedModels is { } slots && sameProvider.Length >= slots && sameProvider.Length > 0)
             return target.Yolo ? residents.Where(item => item.Yolo).ToArray() : [Victim(sameProvider)];
         if (target.Yolo || residents.Length == 0 || resources?.AdditionalLoadFits(target, operationKind) == true)

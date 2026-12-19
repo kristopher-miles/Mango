@@ -63,6 +63,7 @@ internal sealed record ProviderModel(string Id, string NativeId, string Manageme
 {
     public string[]? ReasoningEfforts { get; init; }
     public string? ServingUnavailable { get; init; }
+    public string? ResidencyLane { get; init; }
     [JsonIgnore] public Mango.Resources.LoadPeak? NativeLoadPeak { get; init; }
     [JsonIgnore] public int? NativePeakContext { get; init; }
     [JsonIgnore] public string? LocalLoadPath { get; init; }

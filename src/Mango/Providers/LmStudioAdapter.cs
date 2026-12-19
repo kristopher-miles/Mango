@@ -81,6 +81,7 @@ internal sealed class LmStudioAdapter(HttpClient http, ProviderEndpoint endpoint
                 ReasoningEfforts = ReportedEfforts(row),
                 ServingUnavailable = Generic && row.Get("serving_available").ValueKind == JsonValueKind.False
                     ? row.Text("serving_unavailable_reason") ?? "The provider cannot currently serve this model." : null,
+                ResidencyLane = Generic ? row.Text("residency_lane") : null,
                 NativeLoadPeak = Generic ? ReadLoadPeak(row.Get("load_peak_bytes")) : null,
                 NativePeakContext = Generic ? row.Get("load_peak_bytes").Number("context_length") : null
             });
@@ -245,6 +246,9 @@ internal sealed class LmStudioAdapter(HttpClient http, ProviderEndpoint endpoint
         {
             var key = row.Text("key");
             var instances = row.Get("loaded_instances");
+            if (row.Get("residency_lane").ValueKind != JsonValueKind.Undefined &&
+                (row.Get("residency_lane").ValueKind != JsonValueKind.String || !ProviderIdentity.ValidIdentifier(row.Text("residency_lane"))))
+                throw new ProviderFailure(502, "Generic residency_lane must be a nonempty stable string of at most 512 characters without control characters.");
             if (row.Get("serving_available").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.True or JsonValueKind.False))
                 throw new ProviderFailure(502, "Generic serving_available must be boolean when supplied.");
             if (row.Get("media_tokens_per_item").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null) &&

@@ -34,6 +34,7 @@ internal static class GenericProviderChecks
     public static async Task RunAsync(string root)
     {
         var directory = Directory.CreateDirectory(Path.Combine(root, "generic-provider")).FullName;
+        await LaneResidencyChecks.RunAsync(directory);
         await CheckDecisionAsync(directory);
         await CheckServingReadinessAsync(root);
         await using var fixture = await StartFixtureAsync();

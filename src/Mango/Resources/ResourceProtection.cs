@@ -193,7 +193,7 @@ internal sealed partial class ResourceProtection : IDisposable
         (endpoint.CanUnload && model.Model.SupportsUnload || endpoint.CanStop || endpoint.Executable is not null);
 
     public Admission TryAdmit(Deployment model, EndpointStatus endpoint, Workload workload, ResourceWork work,
-        bool profiling = false, bool speedSample = false, bool additionalLoad = false)
+        bool profiling = false, bool speedSample = false, bool additionalLoad = false, bool providerManagedFit = false)
     {
         lock (sync)
         {
@@ -218,7 +218,7 @@ internal sealed partial class ResourceProtection : IDisposable
                 return new(AdmissionStatus.Wait, "Waiting for active or settling provider work.", null);
 
             var cost = MemoryCost.Empty;
-            if (additionalLoad && !model.Yolo && work == ResourceWork.Load)
+            if (additionalLoad && !providerManagedFit && !model.Yolo && work == ResourceWork.Load)
             {
                 var peak = CheckedLoadCost(model, workload.Operation);
                 if (peak is null || !FitsAdditionalLoad(peak))
