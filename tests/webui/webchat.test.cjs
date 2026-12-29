@@ -1,6 +1,23 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { bodyFor, defaults, networkSample } = require("../../src/Mango/wwwroot/webchat/studio.js");
+const { webchatAddress } = require("../../src/Mango/wwwroot/webchat-settings.js");
+
+test("LAN hosting suggests a single routed adapter and respects explicit bindings", () => {
+  const vpn = { address: "100.64.0.1", hasGateway: false };
+  const virtual = { address: "192.168.56.1", hasGateway: false };
+  const lan = { address: "192.168.8.10", hasGateway: true };
+  const interfaces = [vpn, virtual, lan];
+  const pick = (mode, address, available = interfaces) => webchatAddress({ settings: { mode, address }, interfaces: available });
+  assert.equal(pick("off"), lan.address);
+  assert.equal(pick("localhost", vpn.address), lan.address);
+  assert.equal(pick("http", virtual.address), virtual.address);
+  assert.equal(pick("https", "192.168.8.11"), "");
+  assert.equal(pick("off", null, [lan, { address: "10.1.0.2", hasGateway: true }]), "");
+  assert.equal(pick("off", null, [vpn, virtual]), "");
+  assert.equal(pick("off", null, [virtual]), virtual.address);
+  assert.equal(pick("off", null, []), "");
+});
 const turn = (mode, patch = {}) => ({mode, model:"selected-model", prompt:"Fruit is ripe.", files:[], settings:defaults(mode), ...patch});
 
 test("network activity displays queue depth or the available slots reported by earlier nodes", () => {

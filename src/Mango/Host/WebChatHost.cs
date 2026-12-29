@@ -18,6 +18,7 @@ internal sealed record WebChatSettings(string Mode, int Port, string? Address = 
 }
 
 internal sealed record WebChatUpdate(WebChatSettings Settings, WebChatSettings Expected);
+internal sealed record WebChatAddress(string Address, string Adapter, bool HasGateway);
 
 internal sealed class WebChatHost(string directory, PeerNetwork peers) : IAsyncDisposable
 {
@@ -51,11 +52,19 @@ internal sealed class WebChatHost(string directory, PeerNetwork peers) : IAsyncD
             b[0] == 100 && b[1] is >= 64 and <= 127 || b[0] == 169 && b[1] == 254;
     }
 
-    private static string[] Addresses() => NetworkInterface.GetAllNetworkInterfaces()
-        .Where(item => item.OperationalStatus == OperationalStatus.Up)
-        .SelectMany(item => item.GetIPProperties().UnicastAddresses).Select(item => item.Address)
-        .Where(ip => ip.AddressFamily == AddressFamily.InterNetwork && IsLanAddress(ip))
-        .Select(ip => ip.ToString()).Distinct().Order().ToArray();
+    private static IEnumerable<WebChatAddress> Addresses()
+    {
+        foreach (var adapter in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (adapter.OperationalStatus != OperationalStatus.Up) continue;
+            var properties = adapter.GetIPProperties();
+            var gateway = properties.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork &&
+                !g.Address.Equals(IPAddress.Any));
+            foreach (var entry in properties.UnicastAddresses)
+                if (entry.Address.AddressFamily == AddressFamily.InterNetwork && IsLanAddress(entry.Address))
+                    yield return new(entry.Address.ToString(), adapter.Name, gateway);
+        }
+    }
 
     public async Task InitializeAsync()
     {
@@ -64,7 +73,13 @@ internal sealed class WebChatHost(string directory, PeerNetwork peers) : IAsyncD
         catch (Exception ex) when (ListenerFailure(ex)) { error = Problem(ex); }
     }
 
-    private object View() => new { Settings = store.Value, Origin, Addresses = Addresses(), Error = error ?? store.RecoveryWarning };
+    private object View()
+    {
+        var interfaces = Addresses().OrderByDescending(a => a.HasGateway).ThenBy(a => a.Address, StringComparer.Ordinal)
+            .DistinctBy(a => a.Address).ToArray();
+        return new { Settings = store.Value, Origin, Addresses = interfaces.Select(a => a.Address), Interfaces = interfaces,
+            Error = error ?? store.RecoveryWarning };
+    }
 
     public void Map(RouteGroupBuilder local)
     {

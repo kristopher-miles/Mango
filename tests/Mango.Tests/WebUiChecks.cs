@@ -34,6 +34,11 @@ internal static class WebUiChecks
     internal static async Task CheckChatHostAsync(HttpClient http, Uri console)
     {
         var settings = new Uri(console, "/api/local/webchat");
+        using var status = await http.GetFromJsonAsync<JsonDocument>(settings);
+        var interfaces = status!.RootElement.GetProperty("interfaces").Deserialize<WebChatAddress[]>(SnapshotFile<LocalSettings>.Json)!;
+        Check(interfaces.All(item => !string.IsNullOrWhiteSpace(item.Adapter)) &&
+            interfaces.Select(item => item.Address).Distinct().SequenceEqual(status.RootElement.GetProperty("addresses").Deserialize<string[]>()!),
+            "Webchat identifies the adapter for each distinct address in CLI order");
         var off = WebChatSettings.Off;
         int port;
         using (var free = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0))

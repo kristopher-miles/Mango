@@ -600,6 +600,8 @@ button[aria-pressed=true].quiet,.inventory-row[aria-pressed=true]{color:var(--gr
 
 #chat-host{margin:12px;align-self:flex-start;width:min(800px,calc(100% - 24px))}
 #chat-host fieldset{border:0}
+#chat-host label:has([name=address]){grid-column:1/-1}
+#chat-open{display:inline-flex;align-items:center;gap:5px;overflow-wrap:anywhere}
 #chat-host-status:empty{display:none}
 #chat-frame{width:100%;min-height:0;flex:1;border:0;background:var(--canvas)}
 #main-content:has(#page-webchat:not([hidden])){display:flex;flex-direction:column;padding:0;scrollbar-gutter:auto}
