@@ -17,6 +17,8 @@ Keep the provider adapter running under the Mango owner's account, and keep its 
 
 Mango observes native CPU and RAM counters and reads optional IOKit GPU driver statistics and per-client accumulated GPU time. External GPU use excludes the provider tree when the driver exposes complete, stable per-client counters. Drivers without those counters show unavailable GPU attribution; Mango continues with measured CPU and provider evidence, without treating total GPU use as external work. Apple unified GPU memory belongs to the RAM pool and is not counted again as dedicated VRAM. Validate the actual Mac/driver combination locally before relying on GPU-only activity protection.
 
+macOS can deny BSD process metadata for system GPU clients even when IOKit reports their counters. With the managed worker tree fully attributed, Mango counts those clients as external using stable device, unique IOKit registry entry and owner PID identities. Managed workers still require their process identities. Duplicate ownership, a changed registry entry or PID, readable process start changes, metadata transitions, counter rollback and missing driver evidence produce gaps until fresh stable observations are available.
+
 Sustained measured external CPU or GPU activity uses the owner's thresholds, unloads managed residents through HTTP, and enters the configured quiet cooldown. Contribution resumes after quiet time; an unresolved provider operation still fences conflicting work. RAM and VRAM pressure do not trigger activity withdrawal. Switching to Leech stops local serving while keeping ingress available.
 
 ## Build and install

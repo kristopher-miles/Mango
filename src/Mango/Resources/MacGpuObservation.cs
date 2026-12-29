@@ -10,25 +10,39 @@ internal sealed class MacGpuObservation
 {
     internal sealed record Client(string Device, ulong RegistryId, int Process, ulong Nanoseconds);
     internal sealed record Snapshot(DeviceMemory[] Devices, Dictionary<string, double> Totals, Client[] Clients, bool Complete);
-    private Dictionary<(string Device, ulong Client, int Pid, long Start), ulong> previous = [];
+    private Dictionary<(string Device, ulong Client, int Pid, long? Start, bool Managed), ulong> previous = [];
     private DateTimeOffset previousAt;
     private bool previousComplete;
 
     internal (double? External, double? Total) Sample(Snapshot snapshot, Dictionary<int, MacObservation.ProcessStat> processes,
         HashSet<(int Id, long Start)> managed, DateTimeOffset now, bool attributed)
     {
-        var current = new Dictionary<(string Device, ulong Client, int Pid, long Start), ulong>();
-        var complete = snapshot.Complete && snapshot.Devices.Length > 0;
+        var current = new Dictionary<(string Device, ulong Client, int Pid, long? Start, bool Managed), ulong>();
+        var devices = snapshot.Devices.Select(device => device.Id).ToHashSet(StringComparer.Ordinal);
+        var identities = new HashSet<(string Device, ulong Client)>();
+        var managedPids = managed.Select(worker => worker.Id).ToHashSet();
+        var complete = attributed && snapshot.Complete && devices.Count > 0 && devices.Count == snapshot.Devices.Length &&
+            managedPids.Count == managed.Count && managed.All(worker => processes.TryGetValue(worker.Id, out var process) &&
+                process.Id == worker.Id && process.Start == worker.Start && process.CountersAvailable);
         foreach (var client in snapshot.Clients)
         {
-            if (!processes.TryGetValue(client.Process, out var process)) { complete = false; continue; }
-            if (!current.TryAdd((client.Device, client.RegistryId, process.Id, process.Start), client.Nanoseconds)) complete = false;
+            if (client.Process <= 0 || client.RegistryId == 0 || !devices.Contains(client.Device) ||
+                !identities.Add((client.Device, client.RegistryId))) { complete = false; continue; }
+            var known = processes.TryGetValue(client.Process, out var process);
+            if ((known && process!.Id != client.Process) || (!known && managedPids.Contains(client.Process)))
+            { complete = false; continue; }
+            // macOS may deny BSD process metadata for system GPU clients. A unique
+            // IOKit registry entry identifies that client lifetime independently of
+            // PID visibility. Only non-workers may use this external-only fallback.
+            // Metadata/ownership transitions remain part of the identity and gap.
+            if (!current.TryAdd((client.Device, client.RegistryId, client.Process, known ? process!.Start : null,
+                managedPids.Contains(client.Process)), client.Nanoseconds)) complete = false;
         }
         var elapsed = (now - previousAt).TotalSeconds;
         double? external = null;
-        if (attributed && complete && previousComplete && current.Count > 0 && elapsed > 0 && previousAt != default &&
+        if (complete && previousComplete && current.Count > 0 && elapsed > 0 && previousAt != default &&
             previous.Keys.ToHashSet().SetEquals(current.Keys) && current.All(item => item.Value >= previous[item.Key]))
-            external = current.Where(item => !managed.Contains((item.Key.Pid, item.Key.Start)))
+            external = current.Where(item => !item.Key.Managed)
                 .GroupBy(item => item.Key.Device)
                 .Select(group => Math.Clamp(group.Sum(item => (double)(item.Value - previous[item.Key])) / (elapsed * 1e9) * 100, 0, 100))
                 .DefaultIfEmpty(0).Max();

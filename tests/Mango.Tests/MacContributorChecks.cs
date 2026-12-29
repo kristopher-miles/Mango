@@ -21,8 +21,10 @@ internal static class MacContributorChecks
             MacObservation.ListenerOwners(new("http://127.0.0.1:12491"), listeners.Append(new(104, IPAddress.Loopback, 12491))).Length == 2,
             "listener attribution resolves exact local ports and refuses ambiguous or remote roots");
         CheckGpuAttribution();
+        CheckRestrictedGpuProcesses();
         if (OperatingSystem.IsMacOS()) CheckNativeObservation();
         await CheckYieldAsync(root);
+        await CheckYieldAsync(root, gpuOnly: true);
         Console.WriteLine("macOS contributor process attribution, GPU counter gaps, simulated yield/resume and role checks passed.");
     }
 
@@ -64,10 +66,74 @@ internal static class MacContributorChecks
             "missing driver counters never substitute total GPU activity for external work");
     }
 
-    private static async Task CheckYieldAsync(string root)
+    private static void CheckRestrictedGpuProcesses()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var processes = Enumerable.Range(0, 29).ToDictionary(index => 1000 + index,
+            index => new MacObservation.ProcessStat(1000 + index, 1, 1000 + index, 0, 0));
+        var managed = new HashSet<(int Id, long Start)> { (1000, 1000), (1001, 1001) };
+        // The reported Mac has 33 distinct clients, ten positive counters, and
+        // four system PIDs denied by PROC_PIDTBSDINFO despite complete IOKit data.
+        MacGpuObservation.Snapshot Frame(int step) => new(
+            [new("gpu", "Apple GPU", true, null, null)], new() { ["gpu"] = 100 },
+            Enumerable.Range(0, 33).Select(index => new MacGpuObservation.Client("gpu", (ulong)(100 + index), 1000 + index,
+                (ulong)(index < 6 || index >= 29 ? 100 : 0) + (ulong)step * (index switch
+                { 0 => 1_200_000_000UL, 1 => 600_000_000UL, 2 => 400_000_000UL, >= 29 => 350_000_000UL, _ => 0 }))).ToArray(), true);
+        var gpu = new MacGpuObservation();
+        double? Sample(int step, MacGpuObservation.Snapshot? frame = null, bool attributed = true) =>
+            gpu.Sample(frame ?? Frame(step), processes, managed, now.AddSeconds(step * 2), attributed).External;
+        Check(Sample(0) is null && Sample(1) == 90 && Sample(2) == 90,
+            "stable IOKit client lifetimes retain external GPU work from four protected system processes");
+        var ownOnly = new MacGpuObservation();
+        var baseline = Frame(0);
+        ownOnly.Sample(baseline, processes, managed, now, true);
+        var ownFrame = Frame(1);
+        ownFrame = ownFrame with { Clients = ownFrame.Clients.Select((client, index) =>
+            index < 2 ? client : baseline.Clients[index]).ToArray() };
+        Check(ownOnly.Sample(ownFrame, processes, managed, now.AddSeconds(2), true).External == 0,
+            "protected idle clients do not turn managed GPU work or total device use into external activity");
+
+        var original = Frame(3);
+        Check(Sample(3, original with { Clients = original.Clients.Append(original.Clients[^1] with { Process = 9000 }).ToArray() }) is null,
+            "one registry identity with ambiguous owner PIDs is a gap");
+        Check(Sample(4) is null && Sample(5) == 90, "two complete snapshots restore accounting after ambiguous ownership");
+        Check(Sample(6, Frame(6) with { Complete = false }) is null && Sample(7) is null && Sample(8) == 90,
+            "driver counter loss requires fresh complete evidence before resuming");
+        var reset = Frame(9);
+        reset.Clients[^1] = reset.Clients[^1] with { Nanoseconds = 1 };
+        Check(Sample(9, reset) is null, "protected-process GPU counter rollback is a gap");
+        // Establish a fresh baseline after the reset before testing identity changes.
+        Sample(10);
+        Check(Sample(11) == 90, "stable monotonic records resume after a counter reset");
+        var replacement = Frame(12);
+        replacement.Clients[^1] = replacement.Clients[^1] with { RegistryId = 9999 };
+        Check(Sample(12, replacement) is null && Sample(13) is null && Sample(14) == 90,
+            "replacement registry lifetimes do not inherit counters for an inaccessible PID");
+        var pidReuse = Frame(15);
+        pidReuse.Clients[^1] = pidReuse.Clients[^1] with { Process = 9999 };
+        Check(Sample(15, pidReuse) is null && Sample(16) is null && Sample(17) == 90,
+            "a changed owner PID cannot inherit a registry client's previous sample");
+        processes[1032] = new(1032, 1, 1032, 0, 0);
+        Check(Sample(18) is null && Sample(19) == 90, "newly readable process metadata starts a fresh interval");
+        processes[1032] = processes[1032] with { Start = 2000 };
+        Check(Sample(20) is null && Sample(21) == 90, "known PID reuse remains a gap even with stable registry counters");
+        processes.Remove(1032);
+        Check(Sample(22) is null && Sample(23) == 90, "losing external BSD metadata can settle on the client lifetime");
+        Check(Sample(24, attributed: false) is null && Sample(25) is null && Sample(26) == 90,
+            "ambiguous managed attribution gaps both ends of the interval");
+        processes.Remove(1000);
+        Check(Sample(27) is null, "an inaccessible managed worker must never become an external fallback");
+        processes[1000] = new(1000, 1, 1000, 0, 0);
+        Check(Sample(28) is null && Sample(29) == 90, "restored worker identity requires a fresh stable interval");
+        var lost = Frame(30);
+        Check(Sample(30, lost with { Clients = lost.Clients[..^1] }) is null && Sample(31) is null && Sample(32) == 90,
+            "client disappearance and reappearance preserve counter gaps");
+    }
+
+    private static async Task CheckYieldAsync(string root, bool gpuOnly = false)
     {
         const ulong GiB = 1024 * 1024 * 1024;
-        var directory = Directory.CreateDirectory(Path.Combine(root, "mac-contribution")).FullName;
+        var directory = Directory.CreateDirectory(Path.Combine(root, gpuOnly ? "mac-contribution-gpu" : "mac-contribution")).FullName;
         var settings = new SnapshotFile<LocalSettings>(Path.Combine(directory, "local-settings.json"), LocalSettings.Validate);
         await settings.LoadAsync(new LocalSettings { Role = LocalRole.Contributor, CooldownSeconds = 4 });
         var clock = new Clock();
@@ -79,13 +145,17 @@ internal static class MacContributorChecks
         var total = 0u;
         var idle = 0u;
         var splash = 0UL;
+        var ownGpu = 0UL;
+        var externalGpu = 0UL;
         await using var fixture = await GenericProviderChecks.StartFixtureAsync();
         var uri = new Uri(fixture.Urls.Single());
         using var observation = new MacObservation(_ =>
         {
             total += 200;
-            if (!external) idle += 20;
-            if (!external) splash += 1_800_000_000;
+            if (!external || gpuOnly) idle += 20;
+            if (!external || gpuOnly) splash += 1_800_000_000;
+            ownGpu += 1_800_000_000;
+            if (external && gpuOnly) externalGpu += 1_800_000_000;
             var processes = new Dictionary<int, MacObservation.ProcessStat>
             {
                 [101] = new(101, 1, 100, 0, 1024),
@@ -96,7 +166,9 @@ internal static class MacContributorChecks
             if (missing) processes.Remove(101);
             return new MacObservation.Snapshot(16 * GiB, 12 * GiB, [total, 0, idle, 0], 1,
                 processes, ambiguous ? [new(101, IPAddress.Loopback, uri.Port), new(104, IPAddress.Loopback, uri.Port)] :
-                    [new(101, IPAddress.Loopback, uri.Port)], new([], [], [], false));
+                    [new(101, IPAddress.Loopback, uri.Port)], gpuOnly ?
+                    new([new("gpu", "Apple GPU", true, null, null)], new() { ["gpu"] = 100 },
+                        [new("gpu", 100, 102, ownGpu), new("gpu", 200, 90001, externalGpu)], true) : new([], [], [], false));
         });
         using var resources = new ResourceProtection(directory, settings, observation.Sample, () => (16 * GiB, 12 * GiB), clock);
         await resources.InitializeAsync();
@@ -143,7 +215,10 @@ internal static class MacContributorChecks
             await resources.SampleAndApplyAsync(() => providers.View, default);
         }
         Check(resources.Status.State == ContributionState.Withdrawing && settings.Value.Role == LocalRole.Contributor,
-            "sustained measured external CPU yields without rewriting the owner role");
+            "sustained measured external activity yields without rewriting the owner role");
+        if (gpuOnly)
+            Check(resources.Observation!.ExternalCpu < settings.Value.CpuCutoffPercent && resources.Observation.ExternalGpu == 90,
+                "protected-system GPU work alone triggers yield while Splash CPU/GPU work remains attributed");
         await FinishWithdrawalAsync(resources, providers);
         Check(resources.Status.State == ContributionState.Cooldown && providers.View.Models.All(item => item.Instance is null),
             "activity yield confirms managed HTTP unload before quiet cooldown");
