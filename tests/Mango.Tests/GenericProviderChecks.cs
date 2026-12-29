@@ -198,7 +198,7 @@ internal static class GenericProviderChecks
             "peer catalog propagates provider suspension and preserves the other lane");
     }
 
-    private static async Task<WebApplication> StartFixtureAsync(bool decision = false, bool suspended = false)
+    internal static async Task<WebApplication> StartFixtureAsync(bool decision = false, bool suspended = false)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();

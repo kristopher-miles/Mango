@@ -240,17 +240,20 @@ internal static class ProviderJson
 internal static class ProviderSecrets
 {
     private const string LinuxPrefix = "linux:";
+    private const string MacPrefix = "macos:";
 
-    // Linux provider credentials are kept in the owner-only snapshot and data directory.
-    public static string Protect(string secret) => OperatingSystem.IsLinux() ? LinuxPrefix + secret : Host.WindowsSecrets.Protect(secret);
+    // Unix provider credentials are kept in the owner-only snapshot and data directory.
+    public static string Protect(string secret) => OperatingSystem.IsMacOS() ? MacPrefix + secret :
+        OperatingSystem.IsLinux() ? LinuxPrefix + secret : Host.WindowsSecrets.Protect(secret);
 
     public static string Open(string protectedToken)
     {
         try
         {
-            if (!OperatingSystem.IsLinux()) return Host.WindowsSecrets.Open(protectedToken);
-            if (protectedToken.StartsWith(LinuxPrefix, StringComparison.Ordinal) && protectedToken.Length > LinuxPrefix.Length)
-                return protectedToken[LinuxPrefix.Length..];
+            if (!(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())) return Host.WindowsSecrets.Open(protectedToken);
+            var prefix = OperatingSystem.IsMacOS() ? MacPrefix : LinuxPrefix;
+            if (protectedToken.StartsWith(prefix, StringComparison.Ordinal) && protectedToken.Length > prefix.Length)
+                return protectedToken[prefix.Length..];
             throw new FormatException();
         }
         catch (Exception error) when (error is System.Security.Cryptography.CryptographicException or FormatException)

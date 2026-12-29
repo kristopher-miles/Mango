@@ -1735,14 +1735,14 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         if (endpoint.Mode != ProviderMode.Managed || endpoint.Profile is not (ProviderProfile.LlamaSingle or ProviderProfile.LlamaEmbedding) ||
             uri.Scheme != "http" || uri.Host != "127.0.0.1" ||
             !LocalPath(endpoint.Executable) || !LocalPath(endpoint.ModelFile) ||
-            !string.Equals(Path.GetFileName(endpoint.Executable), OperatingSystem.IsLinux() ? "llama-server" : "llama-server.exe",
-                OperatingSystem.IsLinux() ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(Path.GetFileName(endpoint.Executable), OperatingSystem.IsWindows() ? "llama-server.exe" : "llama-server",
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal) ||
             !string.Equals(Path.GetExtension(endpoint.ModelFile), ".gguf", StringComparison.OrdinalIgnoreCase))
             throw new ProviderFailure(400, "Launching llama-server requires managed single-model mode, IPv4 loopback HTTP, and absolute local executable and GGUF paths.");
     }
 
     private static bool LocalPath(string? path) => path is { Length: >= 2 and <= 1024 } && !path.Any(char.IsControl) &&
-        Path.IsPathFullyQualified(path) && (OperatingSystem.IsLinux() ||
+        Path.IsPathFullyQualified(path) && (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS() ||
             path.Length >= 3 && char.IsAsciiLetter(path[0]) && path[1] == ':' && path[2] is '\\' or '/');
 
     private static string? FileStamp(string? path)

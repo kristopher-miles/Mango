@@ -26,6 +26,8 @@ Before inference, Mango revalidates the selected Generic instance against curren
 
 ## List installed models
 
+The contract is shared by Windows, Linux and macOS contributors. On macOS, run the adapter under Mango's owner account and keep provider engine subprocesses (for example Splash) descended from the HTTP listener so host activity can attribute their work. No additional inventory fields are required for macOS contribution. See [macOS contribution](macos-install.md#serve-local-models) for telemetry limitations and local approval.
+
 `GET /api/v1/models` returns the complete inventory as JSON, including installed models whose `loaded_instances` array is empty. Use a stable, case-sensitive `key` for each model or independently loadable variant. Give each new loaded instance its own opaque, case-sensitive `id` and keep it stable for that load. Use the same instance ID in load responses, inventory, unload requests, and inference. A new load needs a fresh ID, including after server restart, so a stale request cannot target its replacement.
 
 ```json

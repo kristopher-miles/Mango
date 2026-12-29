@@ -90,6 +90,7 @@ internal sealed class LocalWeb
         app.UseStaticFiles();
 
         var physicalRam = OperatingSystem.IsWindows() ? WindowsMemory.PhysicalBytes()
+            : OperatingSystem.IsMacOS() ? MacObservation.ReadRam().Total
             : OperatingSystem.IsLinux() ? LinuxObservation.ReadRam().Total : (ulong)GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
         var defaultRamMiB = LocalSettings.DefaultRamReserveMiB(physicalRam);
         var local = app.MapGroup("/api/local");

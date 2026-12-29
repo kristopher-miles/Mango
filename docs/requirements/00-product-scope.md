@@ -71,7 +71,7 @@ Mango bridges independently hosted model servers. It routes whole requests, expo
 
 ## Accepted performance targets
 
-**NFR-01 — C, Q01.** Qualify Windows first for the GUI and contributing Mango service. Defer macOS and Linux peer implementations to later steps. API clients may use any operating system and submit through any enrolled ingress. Initially test 1–20 peers and 100 advertised deployments; qualify provider and telemetry combinations individually.
+**NFR-01 — C, Q01; December 5/29 owner decisions.** Support Windows, Linux and macOS contributors and ingress nodes. New installations default to Leech; contribution requires the local owner's choice. Windows supplies the notification-area GUI; Linux and macOS can run headlessly. API clients may use any operating system and submit through any enrolled ingress. Initially test 1–20 peers and 100 advertised deployments; qualify provider and telemetry combinations individually.
 
 **NFR-02 — C, Q01.** With 20 peers, no inference, GUI closed, and an unchanged catalog: target less than 1 percent of one CPU core averaged over 15 minutes and at most 150 MiB resident memory for Mango's background service. Measure the GUI, Tailscale, providers, and optional embedded networking separately and also report the total installed idle footprint. Do not hide a bundled dependency's cost.
 

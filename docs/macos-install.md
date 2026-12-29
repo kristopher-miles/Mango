@@ -1,8 +1,23 @@
-# macOS leech node
+# macOS contributor and ingress
 
-Mango on macOS routes inference to contributors on an existing Mango network. It uses the standard Tailscale app, or the `tailscale` executable on PATH if the app is installed elsewhere. Mango intersects the addresses reported by Tailscale with the active `utun` interfaces before binding. The local web interface binds to IPv4 loopback. The separate Tailscale service carries peer and inference traffic, including Mango's authenticated remote admin protocol.
+Mango on macOS can serve local providers and route inference on an existing Mango network. It uses the standard Tailscale app, or the `tailscale` executable on PATH if the app is installed elsewhere. Mango intersects the addresses reported by Tailscale with the active `utun` interfaces before binding. The local web interface binds to IPv4 loopback. The separate Tailscale service carries peer and inference traffic, including Mango's authenticated remote admin protocol.
 
-macOS supports the leech role only. Local contribution requires host activity attribution, quiet cooldown, and provider lifecycle safeguards. The macOS host starts no local provider inventory, model, benchmark, or resource workers. LM Studio can run independently on this computer.
+New installations default to Leech. Only the local owner can enable Contributor. Mango preserves that choice across restarts and reports temporary activity withdrawal separately. Managed [Generic HTTP providers](generic-provider.md) use the standard installed-model inventory, exact instance IDs, load and unload operations. Chat, embeddings, decision, image, transcription and speech routes, media inputs and reported reasoning efforts use the same contracts as other contributors. The adapter and inference engine are installed and supervised separately; Mango does not launch a Generic server.
+
+## Serve local models
+
+On the enrolled Mac, request a Generic provider intent through unlocked network administration, then locally approve it as Managed and enter its bearer token. Use the provider's loopback origin, for example `http://127.0.0.1:12491`. Tokens stay in the Mac's owner-only provider snapshot (`0600`) inside its private data directory (`0700`); they are not shared with peers. Refresh inventory and enable Contributor from the owning account. The CLI equivalent for the role is:
+
+```sh
+printf '%s\n' '{"changes":{"role":"contributor"},"expected":{"role":"leech"}}' |
+  "$mango" admin --data-dir "$state_dir" settings patch --stdin
+```
+
+Keep the provider adapter running under the Mango owner's account, and keep its engine workers, including Splash, as live descendants. Mango resolves the loopback TCP listener with `/usr/sbin/lsof` and follows Darwin process identities through all descendants. CPU use by the adapter and its engines counts as Mango work. Missing or ambiguous listener ownership, unreadable workers, PID reuse and changing worker sets produce an explicit telemetry gap while counters settle. Reparented or independently launched engines cannot be attributed through this tree.
+
+Mango observes native CPU and RAM counters and reads optional IOKit GPU driver statistics and per-client accumulated GPU time. External GPU use excludes the provider tree when the driver exposes complete, stable per-client counters. Drivers without those counters show unavailable GPU attribution; Mango continues with measured CPU and provider evidence, without treating total GPU use as external work. Apple unified GPU memory belongs to the RAM pool and is not counted again as dedicated VRAM. Validate the actual Mac/driver combination locally before relying on GPU-only activity protection.
+
+Sustained measured external CPU or GPU activity uses the owner's thresholds, unloads managed residents through HTTP, and enters the configured quiet cooldown. Contribution resumes after quiet time; an unresolved provider operation still fences conflicting work. RAM and VRAM pressure do not trigger activity withdrawal. Switching to Leech stops local serving while keeping ingress available.
 
 ## Build and install
 
@@ -54,3 +69,5 @@ Use a per-user LaunchAgent with `KeepAlive` to run `/bin/bash /absolute/path/run
 ```sh
 dotnet run --project tests/Mango.Tests -p:MangoPortable=true -c Release -- --leech-idle-checks
 ```
+
+Run `--mac-contributor-checks` for deterministic process-tree and GPU accounting fixtures plus simulated activity yield, HTTP unload, quiet resume and manual Leech. On macOS that command also reads native Darwin/IOKit observations twice without an idle wait, checks RAM and the current process identity, and reports GPU availability. The host test suite also exercises Generic media and reasoning forwarding. Validate actual provider descendants and driver counters on the Mac; the fixture tests run on any supported development host.

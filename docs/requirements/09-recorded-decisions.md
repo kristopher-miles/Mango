@@ -66,6 +66,10 @@ Older peers without queue-only yield support retain their original attempt.
 - Exact equal-time/clock-skew conflict ordering, generous queue/payload counts, default key expiry, and numerical unknown-key limits remain implementation parameters or proposals. These parameters must follow the approved low-overhead policy.
 - For Q28, one keyword applies to each request, never to the model’s whole capability profile. The broader future routing scaffolding remains documented; unaccepted tie-break/fallback details stay proposals.
 
+## macOS contribution — December 29, 2026
+
+The owner requires macOS to support the full Contributor role, with the same local owner controls and Leech default as Windows and Linux. Managed Generic HTTP inventory, load, unload, media and reasoning use the existing provider contract. Attribute the adapter listener and its live subprocess tree, including Splash, to Mango activity. Apply sustained external CPU/GPU yield, managed release, quiet resume and fresh-start observations under the serving boundary above. Missing driver counters remain visible limitations rather than serving prerequisites. The Mac owner handles its update, provider installation, local approval, role activation and native validation; no fleet rollout is implied.
+
 ## Submitted answers
 
 ### Q01 Platforms and scale

@@ -2,7 +2,7 @@
 
 Use `Mango admin` on Linux and macOS or `Mango.Cli.exe admin` from the Windows package. `Mango admin --help` lists the commands. You can run the CLI from any computer on the same tailnet with permission to reach the target's Mango port. The target must be enrolled and running a Mango build that supports the CLI.
 
-For macOS build and installation instructions, see [macOS leech node](macos-install.md). The same binary supports the remote CLI via `Mango admin --target ADDRESS`.
+For macOS build and installation instructions, see [macOS contributor and ingress](macos-install.md). The same binary supports the remote CLI via `Mango admin --target ADDRESS`.
 
 ## Get a login code
 
@@ -85,7 +85,7 @@ Use `--stdin` or `--file PATH` to send JSON to a command. The CLI prints JSON re
 | Provider and model controls | `providers list`, `providers set`, `providers remove ID`, `providers stop ID`, `providers refresh`, `providers serving ID`, `providers select`, `models set`, `models serving ID`, `models yolo ID`, `models ratings`, `models load`, `network model`, `network provider` |
 | Resources and logs | `resources status`, `resources budget`, `resources benchmark`, `resources benchmark-missing`, `resources release`, `logs show [YYYY-MM-DD]`, `logs export YYYY-MM-DD`, `logs settings`, `logs collect`, `logs clear` |
 
-Windows and Linux contributors use the same provider and model commands. Change the contribution role with `settings patch` from the owning host through the local control socket. See the [Linux contributor setup](linux-install.md#serve-models-headlessly). OS service lifecycle, reverse proxy setup, and host recovery use the target's ordinary OS administration.
+Windows, Linux and macOS contributors use the same provider and model commands. Change the contribution role with `settings patch` from the owning host through the local control socket. See the [Linux contributor setup](linux-install.md#serve-models-headlessly) and [macOS contributor setup](macos-install.md#serve-local-models). OS service lifecycle, reverse proxy setup, and host recovery use the target's ordinary OS administration.
 
 Examples of JSON inputs:
 
