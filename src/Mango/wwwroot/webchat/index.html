@@ -11,6 +11,17 @@
   <script src="/studio.js" defer></script>
 </head>
 <body class="studio">
+  <section id="access" aria-labelledby="access-title">
+    <form>
+      <img src="/mango.svg" width="44" height="44" alt="">
+      <h1 id="access-title">Mango Webchat</h1>
+      <p class="muted">Enter your Mango API key to open your workspace.</p>
+      <label>API key<input id="access-key" type="password" autocomplete="off" spellcheck="false" required></label>
+      <label class="remember"><input id="remember" type="checkbox" checked>Remember this device</label>
+      <p id="access-message" role="status"></p>
+      <button type="submit">Continue</button>
+    </form>
+  </section>
   <aside id="library" aria-label="Thread library">
     <div class="library-head"><div class="wordmark"><img src="/mango.svg" alt="" width="24" height="24"> Mango</div><button class="icon" id="close-library" aria-label="Close threads" title="Close threads"><svg class="glyph"><use href="/glyphs.svg#close"></use></svg></button></div>
     <button id="new"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#edit"></use></svg>New thread</button>

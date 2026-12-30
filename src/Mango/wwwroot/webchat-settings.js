@@ -13,9 +13,28 @@ else document.addEventListener("DOMContentLoaded", () => {
   const frame = document.querySelector("#chat-frame"), link = document.querySelector("#chat-open");
   const config = document.querySelector("#chat-config"), feedback = document.querySelector("#chat-host-status");
   const network = document.querySelector("#chat-network");
+  const check = document.querySelector("#check-website");
+  check.onclick = async () => {
+    check.disabled = true;
+    try {
+      const status = await api("webchat/check", null, "POST");
+      feedback.textContent = status.lockedPage && status.requiresKey ?
+        "The active local upstream serves the locked page and requires a key. Check public HTTPS separately." :
+        "The local upstream failed its page or authentication check.";
+    } catch (error) { feedback.textContent = error.message; }
+    finally { check.disabled = false; }
+  };
   let expected, interfaces = [], version = 0;
   function controls() {
     const lan = ["http", "https"].includes(fields.mode.value);
+    const proxy = fields.mode.value === "proxy";
+    document.querySelector("#chat-website").hidden = !proxy;
+    for (const name of ["hosts", "requestsPerMinute", "concurrentRequests"]) {
+      fields[name].disabled = !proxy;
+      fields[name].required = proxy;
+    }
+    document.querySelector("#chat-upstream").textContent =
+      `Forward HTTPS to http://127.0.0.1:${fields.port.value} on this computer. Preserve Host and set X-Forwarded-Proto to https. All sites share these limits for generation requests.`;
     for (const name of ["address", "hostname", "certificate", "privateKey", "port"]) {
       const shown = name === "port" ? fields.mode.value !== "off" : name === "address" ? lan : fields.mode.value === "https";
       fields[name].closest("label").hidden = !shown;
@@ -30,7 +49,7 @@ else document.addEventListener("DOMContentLoaded", () => {
         "Choose the adapter on the same network as your other devices.";
     network.textContent = hint + (fields.mode.value === "http" ? " HTTP sends API keys and messages in cleartext." : "");
     document.querySelector("#chat-listen").textContent = fields.mode.value === "off" ? "Turn off Webchat" :
-      frame.hasAttribute("src") ? "Restart Webchat" : "Start Webchat";
+      link.hasAttribute("href") ? "Restart Webchat" : "Start Webchat";
   }
   function render(data) {
     expected = data.settings;
@@ -39,15 +58,22 @@ else document.addEventListener("DOMContentLoaded", () => {
       ...interfaces.map(item => new Option(`${item.address} · ${item.adapter}`, item.address)));
     fields.address.value = webchatAddress(data);
     for (const [name, value] of Object.entries(expected)) if (fields[name] && name !== "address") fields[name].value = value ?? "";
-    form.hidden = !!data.origin;
-    config.disabled = !data.origin;
+    fields.hosts.value = expected.website?.hosts ?? "";
+    fields.requestsPerMinute.value = expected.website?.requestsPerMinute ?? 60;
+    fields.concurrentRequests.value = expected.website?.concurrentRequests ?? 4;
+    const embed = !!data.origin && expected.mode !== "proxy";
+    check.hidden = !data.origin || expected.mode !== "proxy";
+    form.hidden = embed;
+    config.disabled = !embed;
     config.setAttribute("aria-expanded", String(!form.hidden));
     feedback.textContent = data.error || "";
-    link.hidden = frame.hidden = !data.origin;
+    link.hidden = !data.origin;
+    frame.hidden = !embed;
+    if (!embed) frame.removeAttribute("src");
     if (data.origin) {
       link.href = data.origin;
-      link.querySelector("span").textContent = `Active · ${data.origin}`;
-      if (frame.getAttribute("src") !== data.origin) frame.src = data.origin;
+      link.querySelector("span").textContent = `${embed ? "Active" : "Open site"} · ${data.origin}`;
+      if (embed && frame.getAttribute("src") !== data.origin) frame.src = data.origin;
     }
     else { frame.removeAttribute("src"); link.removeAttribute("href"); }
     controls();
@@ -58,17 +84,25 @@ else document.addEventListener("DOMContentLoaded", () => {
     catch (error) { feedback.textContent = error.message; }
   }
   fields.mode.onchange = fields.address.onchange = controls;
+  fields.port.oninput = controls;
   config.onclick = () => { form.hidden = !form.hidden; config.setAttribute("aria-expanded", String(!form.hidden)); };
   form.onsubmit = async event => {
     event.preventDefault();
     const fieldset = form.querySelector("fieldset"); fieldset.disabled = true;
-    const settings = { mode: fields.mode.value, port: Number(fields.port.value), address: fields.address.disabled ? null : fields.address.value,
-      hostname: fields.hostname.value.trim() || null, certificate: fields.certificate.value || null, privateKey: fields.privateKey.value || null };
+    const mode = fields.mode.value;
+    const settings = { mode, port: Number(fields.port.value), address: fields.address.disabled ? null : fields.address.value };
+    if (mode === "https") Object.assign(settings, {
+      hostname: fields.hostname.value.trim() || null, certificate: fields.certificate.value, privateKey: fields.privateKey.value });
+    if (mode === "proxy") settings.website = { hosts: fields.hosts.value.trim(),
+      requestsPerMinute: Number(fields.requestsPerMinute.value), concurrentRequests: Number(fields.concurrentRequests.value) };
     try {
       const data = await api("webchat", { settings, expected });
       // The console's frame-src permission is bound to the configured origin at page load.
-      if (data.origin && frame.getAttribute("src") !== data.origin) location.reload();
-      else render(data);
+      if (mode !== "proxy" && data.origin && frame.getAttribute("src") !== data.origin) location.reload();
+      else {
+        render(data);
+        if (data.upstream && !data.error) feedback.textContent = `Listening on ${data.upstream}. Connect your HTTPS proxy to this address.`;
+      }
     } catch (error) { feedback.textContent = error.message; }
     finally { fieldset.disabled = false; }
   };

@@ -1,6 +1,9 @@
 "use strict";
 
 const $ = selector => document.querySelector(selector);
+const website = typeof document !== "undefined" && document.documentElement.hasAttribute("data-website");
+const storageKey = "mango.webchat.key";
+let libraryName = "mango.webchat", scopes;
 const modes = {
   chat: ["Chat", "chat", "Message…", "Send"],
   images: ["Image", "image", "Describe an image…", "Generate"],
@@ -39,7 +42,7 @@ function notice(message = "") { $("#feedback").textContent = message; }
 function storageError(error) { notice("Browser storage: " + error.message); }
 function openDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open("mango.webchat", 1);
+    const req = indexedDB.open(libraryName, 1);
     req.onupgradeneeded = () => {
       req.result.createObjectStore("sessions", {keyPath:"id"});
       req.result.createObjectStore("turns", {keyPath:"id"}).createIndex("session","session");
@@ -69,6 +72,7 @@ function draft(mode) {
   return {id:uid(), mode, title:"New " + ({images:"image session",speech:"audio session",systemone:"decision",
     embeddings:"embedding",transcription:"transcription",chat:"chat"}[mode]), model:"", settings:defaults(mode)};
 }
+function firstDraft() { return draft(Object.keys(modes).find(mode => !scopes || scopes.has(mode))); }
 function listModels() {
   return models.filter(m => m.capabilities?.includes(current.mode));
 }
@@ -130,7 +134,7 @@ function newThread() {
   $("#new-dialog").showModal();
 }
 function initThreadChoices() {
-  $(".modes").append(...Object.entries(modes).map(([mode,[label,icon]]) => {
+  $(".modes").append(...Object.entries(modes).filter(([mode]) => !scopes || scopes.has(mode)).map(([mode,[label,icon]]) => {
     const b = button(label,icon,() => {
       $("#new-dialog").close(); choose(draft(mode));
       (mode === "transcription" ? $("#attach") : $("#prompt")).focus();
@@ -436,8 +440,9 @@ async function apiFetch(path, options = {}, credential = key) {
   const response = await fetch("/v1/"+path,{...options,headers:{Authorization:"Bearer "+credential,...options.headers},
     credentials:"omit",redirect:"error",cache:"no-store"});
   if (!response.ok) {
+    if (website && response.status === 401 && key && credential === key) signOut();
     const data = await response.json().catch(() => ({}));
-    throw new Error(data.error?.message || "Mango returned HTTP "+response.status);
+    throw Object.assign(new Error(data.error?.message || "Mango returned HTTP "+response.status), {status:response.status});
   }
   return response;
 }
@@ -468,7 +473,13 @@ async function streamChat(response, t) {
         updateResult(t); lastPaint = Date.now();
       }
     }
-  } finally { await reader.cancel().catch(() => {}); }
+  } finally {
+    // Let the HTTPS proxy finish the response after [DONE] instead of resetting a successful stream.
+    if (website && finished) {
+      const timeout = setTimeout(() => reader.cancel().catch(() => {}), 1000);
+      try { await reader.closed; } catch {} finally { clearTimeout(timeout); }
+    } else await reader.cancel().catch(() => {});
+  }
   if (!finished || !t.output) throw new Error(finished ? "The model returned no message." : "The stream ended early.");
 }
 async function receive(response,t) {
@@ -572,6 +583,7 @@ async function poll() {
   polling = true; const credential = key;
   try {
     await refresh();
+    if (website) return;
     const data = await (await apiFetch("network/capacity",{},credential)).json();
     if (credential !== key) return;
     const measured = data.generationTokensPerSecond;
@@ -602,16 +614,67 @@ function editSessionDialog(session, rename) {
   if (rename) { input.focus(); input.select(); }
   return closed;
 }
+function signOut() {
+  document.documentElement.setAttribute("data-locked","");
+  inFlight?.controller.abort();
+  if (localStorage.getItem(storageKey) === key) localStorage.removeItem(storageKey);
+  location.reload();
+}
+function unlockWebsite() {
+  const form = $("#access form"), input = $("#access-key"), message = $("#access-message");
+  const submit = form.querySelector("button");
+  return new Promise(resolve => {
+    async function verify(value, remember) {
+      if (submit.disabled) return;
+      submit.disabled = input.disabled = true;
+      message.textContent = "Checking key…";
+      try {
+        const response = await apiFetch("models",{},value);
+        const allowed = new Set((response.headers.get("Mango-Scopes") || "").split(","));
+        if (!Object.keys(modes).some(mode => allowed.has(mode))) throw new Error("This key has no Webchat operations.");
+        const catalog = await response.json();
+        // Separate libraries on shared browsers without putting a credential in a database name.
+        const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+        libraryName += "." + Array.from(new Uint8Array(hash), n => n.toString(16).padStart(2,"0")).join("");
+        if (remember) localStorage.setItem(storageKey,value);
+        else localStorage.removeItem(storageKey);
+        key = value; scopes = allowed; models = catalog.data;
+        input.value = "";
+        document.documentElement.removeAttribute("data-locked");
+        resolve();
+      } catch (error) {
+        if (error.status === 401 && localStorage.getItem(storageKey) === value) localStorage.removeItem(storageKey);
+        message.textContent = error.message;
+        submit.disabled = input.disabled = false;
+        input.focus();
+      }
+    }
+    form.onsubmit = event => { event.preventDefault(); verify(input.value.trim(), $("#remember").checked); };
+    const saved = localStorage.getItem(storageKey);
+    if (saved) verify(saved,true); else input.focus();
+  });
+}
 function openKey() { $("#credential").value = key; $("#key-dialog").showModal(); $("#credential").focus(); }
 let onScreen = true;
 async function boot() {
+  if (website) {
+    window.addEventListener("pageshow", event => { if (event.persisted) location.reload(); });
+    window.addEventListener("storage", event => {
+      if (event.key === storageKey || event.key === null) location.reload();
+    });
+    await unlockWebsite();
+  }
   document.body.classList.toggle("embedded",window.self !== window.top);
   initThreadChoices();
-  current = draft("chat");
+  current = firstDraft();
   const cancel = button("Stop generation","close",() => inFlight?.controller.abort()); cancel.id = "cancel"; cancel.hidden = true;
   $("#send").before(cancel);
   $("#attach").replaceChildren(glyph("add")); $("#adjust").replaceChildren(glyph("system"));
   $("#api-key").onclick = openKey; $("#dismiss").onclick = () => $("#key-dialog").close();
+  if (website) {
+    $("#api-key").replaceChildren(glyph("key"), "Sign out");
+    $("#api-key").onclick = signOut;
+  }
   $("#key-dialog form").onsubmit = async event => {
     event.preventDefault();
     try {
@@ -653,12 +716,12 @@ async function boot() {
       for (const t of rows) { memory.get(t.id)?.urls.forEach(url => URL.revokeObjectURL(url)); memory.delete(t.id); }
       sessions = sessions.filter(item => item.id !== s.id);
       if (current.id === s.id) {
-        await choose(sessions[0] || draft("chat"));
+        await choose(sessions[0] || firstDraft());
         if (!sessions.length) newThread();
       } else rail();
     } catch (error) { storageError(error); }
   };
-  window.addEventListener("storage", event => {
+  if (!website) window.addEventListener("storage", event => {
     if (event.key === "mango.webchat.key" || event.key === null) {
       key = localStorage.getItem("mango.webchat.key") || ""; models = []; samples = [];
       $("#pulse").hidden = true; $("#pulse polyline").setAttribute("points",""); refresh();
@@ -701,7 +764,7 @@ async function boot() {
   $(".composer").onsubmit = submit;
   $("#prompt").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!$("#send").disabled) $(".composer").requestSubmit(); } };
   try {
-    key = localStorage.getItem("mango.webchat.key") || "";
+    if (!website) key = localStorage.getItem(storageKey) || "";
     database = await openDb(); sessions = await readRows("sessions");
     await choose(sessions.sort((a,b) => b.at-a.at)[0] || current);
     if (!sessions.length) newThread();

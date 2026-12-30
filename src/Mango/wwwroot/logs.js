@@ -18,9 +18,38 @@ function logList(selector, items, row) {
   document.querySelector(selector).replaceChildren(...items.map(row));
 }
 
-function logUsage(row) {
-  return element("li", `${row.name} · ${logCount(row.requests, "request")} · ${row.bytesIn} B in · ${row.bytesOut} B out`);
+function usageName(row) {
+  return row.key ? row.name + " · " + row.key.slice(0,8) : row.name;
 }
+function logUsage(row) {
+  return element("li", [usageName(row), logCount(row.requests,"request"),
+    `${row.promptTokens.toLocaleString()} tokens in · ${row.outputTokens.toLocaleString()} out`,
+    row.missingCounts ? `${row.missingCounts} with incomplete counts` : "",
+    `${row.bytesIn} B in · ${row.bytesOut} B out`].filter(Boolean).join(" · "));
+}
+
+const usageForm = document.querySelector("#key-usage");
+usageForm.onsubmit = async event => {
+  event.preventDefault();
+  const note = document.querySelector("#usage-note"), table = document.querySelector("#usage-table");
+  const button = usageForm.querySelector("button");
+  button.disabled = table.hidden = true;
+  note.textContent = "Reading retained requests…";
+  try {
+    const result = await api("logs/usage?" + new URLSearchParams(new FormData(usageForm)));
+    note.textContent = [`${result.from} – ${result.through} · ${result.timeZone} · All clients`,
+      result.partialDays ? `${result.partialDays} days with incomplete coverage` : "",
+      result.byKey.length ? "Totals include only reported tokens." : "No retained requests."].filter(Boolean).join(" · ");
+    table.querySelector("tbody").replaceChildren(...result.byKey.map(row => {
+      const tr = element("tr");
+      for (const value of [usageName(row), row.requests, row.promptTokens, row.outputTokens,
+        row.promptTokens + row.outputTokens, row.missingCounts]) tr.append(element("td", value.toLocaleString()));
+      return tr;
+    }));
+    table.hidden = !result.byKey.length;
+  } catch (error) { note.textContent = error.message; }
+  finally { button.disabled = false; }
+};
 
 function logCount(value, unit) { return `${value} ${unit}${value === 1 ? "" : "s"}`; }
 
@@ -70,6 +99,8 @@ function renderLogPolicy(view) {
         : "All currently enrolled nodes acknowledged the clear.";
 }
 function renderLogDiagnostics(view) {
+  if (!usageForm.elements.from.value) usageForm.elements.from.value = view.day;
+  if (!usageForm.elements.through.value) usageForm.elements.through.value = view.day;
   const events = view.entries.filter(entry => entry.kind === "benchmark" || entry.kind === "operation").slice(0, 80);
   const { collectedAt, running, runningDay, error, sources } = view.collection;
   const signature = JSON.stringify([view.day, view.settings.timeZone, view.store, collectedAt, running, runningDay, error,

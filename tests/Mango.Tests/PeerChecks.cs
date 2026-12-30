@@ -700,13 +700,15 @@ internal static partial class PeerChecks
         string localAddress, string tailAddress, string session) : IAsyncDisposable
     {
         private bool closed;
+        private WebChatHost? webChat;
         public PeerNetwork Network { get; } = network;
         public string LocalAddress { get; } = localAddress;
         public string TailAddress { get; } = tailAddress;
         public string Session { get; } = session;
 
         public static async Task<Host> StartAsync(string directory, TailnetStatus tailnet, int port, MangoRelease? release = null,
-            TimeProvider? time = null, HttpMessageHandler? peerHandler = null, bool benchmarkFixtures = false, TimeProvider? providerTime = null)
+            TimeProvider? time = null, HttpMessageHandler? peerHandler = null, bool benchmarkFixtures = false, TimeProvider? providerTime = null,
+            bool withWebChat = false)
         {
             Directory.CreateDirectory(directory);
             var settings = new SnapshotFile<LocalSettings>(Path.Combine(directory, "local-settings.json"), LocalSettings.Validate);
@@ -724,14 +726,17 @@ internal static partial class PeerChecks
             var ingress = new PublicIngress(directory, peers);
             await ingress.InitializeAsync();
             var local = new LocalWeb();
-            var app = local.Build(0, directory, settings, new LoginStartup(directory), providers, peers, ingress);
+            var chat = withWebChat ? new WebChatHost(directory, peers) : null;
+            if (chat != null) await chat.InitializeAsync();
+            var app = local.Build(0, directory, settings, new LoginStartup(directory), providers, peers, ingress, webChat: chat);
             await app.StartAsync();
             var stopping = app.Lifetime.ApplicationStopping;
             var worker = Task.WhenAll(peers.RunAsync(stopping), providers.RunAsync(stopping),
                 resources?.RunAsync(providers, stopping) ?? Task.CompletedTask);
             var address = app.Urls.Single();
             var session = new Uri(local.BrowserUrl(address)).Fragment["#session=".Length..];
-            var host = new Host(app, providers, peers, ingress, worker, address, Tailnet.Origin(tailnet.LocalAddresses[0], port), session);
+            var host = new Host(app, providers, peers, ingress, worker, address, Tailnet.Origin(tailnet.LocalAddresses[0], port), session)
+                { webChat = chat };
             try
             {
                 await Eventually(() => peers.Ready || worker.IsFaulted, "peer startup reconciliation");
@@ -755,6 +760,7 @@ internal static partial class PeerChecks
             try { await worker; }
             finally
             {
+                if (webChat != null) await webChat.DisposeAsync();
                 await publicIngress.DisposeAsync();
                 await Network.DisposeAsync();
                 await app.StopAsync();

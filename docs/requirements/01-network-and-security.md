@@ -91,4 +91,6 @@ Trusted peer-originated requests carry authenticated node identity. Public reque
 
 **PUBLIC-04 — I.** Trust proxy identity headers only from configured proxies. Apply effective limits even if the external source address is unavailable. A proxy or node changing addresses must not erase the identity used for per-key accounting.
 
+**PUBLIC-05 — C.** Any enrolled node may opt into website hosting. An authorized admin can prepare a loopback-only upstream. Publishing the HTTPS site remains an explicit action by the web operator. Validate the existing inference key before opening a saved library and authorize every operation through the ordinary scopes, priority, routing and request logs. Support persistent browser keys, independent websites, per-key request limits at each listener and on-demand usage totals. Do not add token quotas, a second user or logging system, or background work on non-hosts.
+
 Local browser access also needs authentication and origin/request protections. Being bound to loopback does not make a request from an unrelated web page an authorized local administrator or unrestricted inference client.

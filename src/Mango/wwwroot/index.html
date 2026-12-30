@@ -25,9 +25,16 @@
 <nav id="page-tabs" class="page-tabs" aria-label="Page views"></nav><div id="workspace" hidden>
 <section data-page="webchat" class="page" hidden>
 <form id="chat-host" class="panel" hidden><fieldset><legend>Webchat hosting</legend><div class="inputs">
-<label>Serve Webchat<select name="mode"><option value="off">Off</option><option value="localhost">Localhost</option><option value="http">Local network · HTTP</option><option value="https">Local network · HTTPS</option></select></label>
+<label>Serve Webchat<select name="mode"><option value="off">Off</option><option value="localhost">Localhost</option><option value="http">Local network · HTTP</option><option value="https">Local network · HTTPS</option><option value="proxy">Public website · Reverse proxy</option></select></label>
 <label>Port<input name="port" type="number" min="1024" max="65535" required></label><label>Network address<select name="address" aria-describedby="chat-network"></select></label>
 <label>HTTPS hostname<input name="hostname" placeholder="Use network address"></label><label>Certificate (PEM)<input name="certificate"></label><label>Private key (PEM)<input name="privateKey"></label></div>
+<div id="chat-website" hidden>
+<label>Website hostnames<input name="hosts" placeholder="chat.example.com, second.example.com" maxlength="8192"></label>
+<div class="inputs"><label>Requests per minute per key<input name="requestsPerMinute" type="number" min="1" max="10000"></label>
+<label>Concurrent requests per key<input name="concurrentRequests" type="number" min="1" max="256"></label></div>
+<p class="muted" id="chat-upstream"></p>
+<button type="button" class="quiet" id="check-website" hidden>Check local upstream</button>
+</div>
 <p id="chat-network" class="muted" hidden></p>
 <div class="actions"><button type="submit" id="chat-listen">Start Webchat</button><a id="chat-open" target="_blank" rel="noreferrer" hidden title="Open Webchat in a new tab"><span></span><svg class="glyph"><use href="/glyphs.svg#external"></use></svg></a></div></fieldset></form>
 <p id="chat-host-status" role="status"></p><iframe id="chat-frame" title="Mango Webchat" referrerpolicy="no-referrer" hidden></iframe></section>
@@ -185,9 +192,17 @@
         <ul id="logs-coverage" class="activity-list"></ul>
         <p id="logs-storage" class="muted"></p>
         <div class="inputs">
-          <div><h3>Usage by key name</h3><ul id="logs-keys" class="activity-list"></ul></div>
+          <div><h3>Usage by key</h3><ul id="logs-keys" class="activity-list"></ul></div>
           <div><h3>Usage by client address</h3><ul id="logs-sources" class="activity-list"></ul></div>
         </div>
+        <h3>Key usage over time</h3>
+        <form id="key-usage" class="actions">
+          <label>From<input type="date" name="from" required></label>
+          <label>Through<input type="date" name="through" required></label>
+          <button type="submit" class="secondary">Calculate totals</button>
+        </form>
+        <p id="usage-note" class="muted" role="status">Includes all clients in retained logs. Daily filters do not apply.</p>
+        <div class="log-table" id="usage-table" hidden><table><thead><tr><th>Key</th><th>Requests</th><th>Input tokens</th><th>Output tokens</th><th>Total tokens</th><th>Incomplete counts</th></tr></thead><tbody></tbody></table></div>
         <h3>Benchmark and operational events</h3><div class="log-table"><table><thead><tr><th>Time</th><th>Work</th><th>Outcome</th><th>Timing</th></tr></thead><tbody id="logs-entries"></tbody></table></div>
         </div></div></section>
 <div class="settings-layout" data-group-page="network/nodes" hidden>

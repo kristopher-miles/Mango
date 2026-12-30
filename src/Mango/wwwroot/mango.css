@@ -600,6 +600,12 @@ button[aria-pressed=true].quiet,.inventory-row[aria-pressed=true]{color:var(--gr
 
 #chat-host{margin:12px;align-self:flex-start;width:min(800px,calc(100% - 24px))}
 #chat-host fieldset{border:0}
+#chat-website{margin-top:14px}
+#chat-upstream{margin-top:12px}
+#key-usage{align-items:end}
+#key-usage label{margin:0}
+#usage-table{overflow-x:auto;margin-bottom:18px}
+#usage-table td:not(:first-child),#usage-table th:not(:first-child){text-align:right;font-variant-numeric:tabular-nums}
 #chat-host label:has([name=address]){grid-column:1/-1}
 #chat-open{display:inline-flex;align-items:center;gap:5px;overflow-wrap:anywhere}
 #chat-host-status:empty{display:none}

@@ -11,10 +11,17 @@ using Mango.Providers;
 namespace Mango.Host;
 
 internal sealed record WebChatSettings(string Mode, int Port, string? Address = null, string? Certificate = null,
-    string? PrivateKey = null, string? Hostname = null)
+    string? PrivateKey = null, string? Hostname = null, WebsiteSettings? Website = null)
 {
     public static readonly WebChatSettings Off = new("off", 53783);
-    public string? Origin() => Mode == "off" ? null : $"{(Mode == "https" ? "https" : "http")}://{(Mode == "localhost" ? "127.0.0.1" : Mode == "https" ? Hostname ?? Address : Address)}:{Port}";
+    public string? Origin() => Mode switch
+    {
+        "off" => null,
+        "proxy" => $"https://{Website!.Names().First()}",
+        "localhost" => $"http://127.0.0.1:{Port}",
+        "https" => $"https://{Hostname ?? Address}:{Port}",
+        _ => $"http://{Address}:{Port}"
+    };
 }
 
 internal sealed record WebChatUpdate(WebChatSettings Settings, WebChatSettings Expected);
@@ -27,12 +34,20 @@ internal sealed class WebChatHost(string directory, PeerNetwork peers) : IAsyncD
     private WebApplication? listener;
     private string? error;
 
-    internal string? Origin => listener is null ? null : store.Value.Origin();
+    // Only local and LAN pages can be framed by the dashboard.
+    internal string? Origin => listener is null || store.Value.Mode == "proxy" ? null : store.Value.Origin();
 
     private static string? Validate(WebChatSettings value)
     {
-        if (value.Mode is not ("off" or "localhost" or "http" or "https") || value.Port is < 1024 or > 65535)
+        if (value.Mode is not ("off" or "localhost" or "http" or "https" or "proxy") || value.Port is < 1024 or > 65535)
             return "Choose a Webchat mode and a port between 1024 and 65535.";
+        if (value.Mode == "proxy")
+        {
+            if (value.Website is null || value.Address != null || value.Hostname != null || value.Certificate != null || value.PrivateKey != null)
+                return "A website requires proxy settings only. Mango binds to loopback.";
+            return value.Website.Validate();
+        }
+        if (value.Website != null) return "Website settings require reverse proxy mode.";
         if (value.Mode is "http" or "https" && (!IPAddress.TryParse(value.Address, out var address) ||
             address.AddressFamily != AddressFamily.InterNetwork || address.ToString() != value.Address ||
             !IsLanAddress(address)))
@@ -77,45 +92,57 @@ internal sealed class WebChatHost(string directory, PeerNetwork peers) : IAsyncD
     {
         var interfaces = Addresses().OrderByDescending(a => a.HasGateway).ThenBy(a => a.Address, StringComparer.Ordinal)
             .DistinctBy(a => a.Address).ToArray();
-        return new { Settings = store.Value, Origin, Addresses = interfaces.Select(a => a.Address), Interfaces = interfaces,
+        var settings = store.Value;
+        return new { Settings = settings, Origin = listener is null ? null : settings.Origin(),
+            Upstream = settings.Mode == "proxy" ? $"http://127.0.0.1:{settings.Port}" : null,
+            Addresses = interfaces.Select(a => a.Address), Interfaces = interfaces,
             Error = error ?? store.RecoveryWarning };
     }
 
     public void Map(RouteGroupBuilder local)
     {
         local.MapGet("/webchat", View);
-        local.MapPut("/webchat", (WebChatUpdate update, HttpContext context) => PeerRoutes.HandleAsync(context,
-            async token =>
+        local.MapPut("/webchat", (WebChatUpdate update, HttpContext context) => Update(update, context, false));
+        local.MapPut("/webchat/website", (WebChatUpdate update, HttpContext context) => Update(update, context, true));
+        local.MapPost("/webchat/check", (HttpContext context, CancellationToken _) => PeerRoutes.HandleAsync(context,
+            token => listener is null ? throw new PeerFailure(409, "Webchat is not listening.") : Website.CheckAsync(store.Value, token)));
+    }
+
+    private Task Update(WebChatUpdate update, HttpContext context, bool websiteOnly) => PeerRoutes.HandleAsync(context,
+        async token =>
+        {
+            if (update.Settings is null || update.Expected is null || Validate(update.Settings) is not null)
+                throw new PeerFailure(400, update.Settings is null ? "Webchat settings are required." :
+                    Validate(update.Settings) ?? "Reload the current Webchat settings.");
+            await writer.WaitAsync(token);
+            try
             {
-                if (update.Settings is null || update.Expected is null || Validate(update.Settings) is not null)
-                    throw new PeerFailure(400, update.Settings is null ? "Webchat settings are required." :
-                        Validate(update.Settings) ?? "Reload the current Webchat settings.");
-                await writer.WaitAsync(token);
+                var previous = store.Value;
+                if (previous != update.Expected)
+                    throw new PeerFailure(409, "Webchat settings changed. Reload this page.");
+                if (websiteOnly && (previous.Mode is not ("off" or "proxy") ||
+                    update.Settings.Mode is not ("off" or "proxy") || update.Settings.Address != null ||
+                    update.Settings.Hostname != null || update.Settings.PrivateKey != null || update.Settings.Certificate != null))
+                    throw new PeerFailure(403, "Only the local owner can change LAN, certificate or localhost hosting.");
+                await StopAsync();
                 try
                 {
-                    var previous = store.Value;
-                    if (previous != update.Expected)
-                        throw new PeerFailure(409, "Webchat settings changed. Reload this page.");
-                    await StopAsync();
-                    try
-                    {
-                        listener = await StartAsync(update.Settings, token);
-                        await store.UpdateAsync(_ => update.Settings, token);
-                        error = null;
-                    }
-                    catch (Exception ex)
-                    {
-                        await StopAsync();
-                        try { listener = await StartAsync(previous, CancellationToken.None); }
-                        catch (Exception restore) when (ListenerFailure(restore)) { error = Problem(restore); }
-                        if (ListenerFailure(ex)) throw new PeerFailure(409, Problem(ex));
-                        throw;
-                    }
-                    return View();
+                    listener = await StartAsync(update.Settings, token);
+                    await store.UpdateAsync(_ => update.Settings, token);
+                    error = null;
                 }
-                finally { writer.Release(); }
-            }));
-    }
+                catch (Exception ex)
+                {
+                    await StopAsync();
+                    try { listener = await StartAsync(previous, CancellationToken.None); }
+                    catch (Exception restore) when (ListenerFailure(restore)) { error = Problem(restore); }
+                    if (ListenerFailure(ex)) throw new PeerFailure(409, Problem(ex));
+                    throw;
+                }
+                return View();
+            }
+            finally { writer.Release(); }
+        });
 
     private static bool ListenerFailure(Exception ex) => ex is IOException or UnauthorizedAccessException or
         CryptographicException or ArgumentException or InvalidOperationException or SocketException;
@@ -129,6 +156,7 @@ internal sealed class WebChatHost(string directory, PeerNetwork peers) : IAsyncD
         if (settings.Mode == "off") return null;
         var origin = new Uri(settings.Origin()!);
         var assets = Path.Combine(AppContext.BaseDirectory, "wwwroot");
+        var website = settings.Website is { } config ? new Website(config, assets) : null;
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ContentRootPath = AppContext.BaseDirectory });
         builder.Logging.ClearProviders();
         builder.Configuration.Sources.Clear();
@@ -137,7 +165,7 @@ internal sealed class WebChatHost(string directory, PeerNetwork peers) : IAsyncD
             options.AddServerHeader = false;
             options.Limits.MaxRequestBodySize = ProviderLimits.MaxRequestBytes;
             options.Limits.MaxConcurrentConnections = 256;
-            options.Listen(settings.Mode == "localhost" ? IPAddress.Loopback : IPAddress.Parse(settings.Address!), origin.Port, endpoint =>
+            options.Listen(settings.Mode is "localhost" or "proxy" ? IPAddress.Loopback : IPAddress.Parse(settings.Address!), settings.Port, endpoint =>
             {
                 if (settings.Mode == "https")
                 {
@@ -157,7 +185,11 @@ internal sealed class WebChatHost(string directory, PeerNetwork peers) : IAsyncD
             var req = context.Request;
             var remote = context.Connection.RemoteIpAddress;
             var inference = req.Path.StartsWithSegments("/v1");
-            if (remote is null || !IPAddress.IsLoopback(remote) && !IsLanAddress(remote) ||
+            if (website != null)
+            {
+                if (!await website.AcceptAsync(context, inference)) return;
+            }
+            else if (remote is null || !IPAddress.IsLoopback(remote) && !IsLanAddress(remote) ||
                 !string.Equals(req.Host.Value, origin.Authority, StringComparison.OrdinalIgnoreCase) ||
                 !inference && req.Headers.Origin.Count > 0 &&
                 req.Headers.Origin.ToString() != origin.GetLeftPart(UriPartial.Authority))
@@ -167,16 +199,23 @@ internal sealed class WebChatHost(string directory, PeerNetwork peers) : IAsyncD
             }
             context.Response.Headers.CacheControl = "no-store";
             context.Response.Headers.ContentSecurityPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; " +
-                "img-src 'self' blob:; media-src blob:; connect-src 'self'; frame-ancestors http://127.0.0.1:*; base-uri 'none'; form-action 'none'";
+                "img-src 'self' blob:; media-src blob:; connect-src 'self'; frame-ancestors " +
+                (website is null ? "http://127.0.0.1:*" : "'none'") + "; base-uri 'none'; form-action 'none'";
             context.Response.Headers["Referrer-Policy"] = "no-referrer";
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             if (inference)
                 await peers.InferenceAsync(context, next, localSession: false);
             else await next(context);
         });
+        if (website != null)
+        {
+            app.Use(website.AfterAuthorizationAsync);
+            app.MapGet("/", () => Results.Content(website.Page, "text/html"));
+        }
+        else app.MapGet("/", () => Results.File(Path.Combine(assets, "webchat/index.html"), "text/html"));
         foreach (var (url, file, type) in new[]
         {
-            ("/", "webchat/index.html", "text/html"), ("/studio.css", "webchat/studio.css", "text/css"),
+            ("/studio.css", "webchat/studio.css", "text/css"),
             ("/studio.js", "webchat/studio.js", "text/javascript"), ("/theme.js", "theme.js", "text/javascript"),
             ("/mango.css", "mango.css", "text/css"), ("/mango.svg", "mango.svg", "image/svg+xml"),
             ("/glyphs.svg", "glyphs.svg", "image/svg+xml")

@@ -73,6 +73,37 @@ Run `Mango admin webchat status` to see the listener origin, available network a
 
 The browser offers the same controls on the Webchat tab. [Hosting modes and browser storage](usage.md#webchat)
 
+### Public website behind an HTTPS proxy
+
+Use a dedicated HTTPS hostname. On any enrolled node the **Public website · Reverse proxy** mode binds the Webchat port only on IPv4 loopback. You can configure an off or already proxied listener with an authenticated remote admin session. LAN and local certificate changes remain local-only.
+
+1. Run `Mango admin --target ADDRESS webchat status`. Copy the entire current `settings` object into `expected` below. Save the JSON with your own hostname.
+2. Run `Mango admin --target ADDRESS webchat website --file website.json`. One process has one Webchat port. Additional comma-separated hostnames share its limits. Other nodes can serve their own sites independently.
+3. Run `Mango admin --target ADDRESS webchat check`. Expect `lockedPage` and `requiresKey` both true. This checks the upstream only. Log out with `Mango admin --target ADDRESS logout`.
+
+```json
+{
+  "expected": {"mode":"off","port":53783},
+  "settings": {"mode":"proxy","port":53783,"website":{
+    "hosts":"chat.example.com","requestsPerMinute":60,"concurrentRequests":4
+  }}
+}
+```
+
+Configure the site's reverse proxy on the same machine to forward the whole origin to `http://127.0.0.1:53783`. Preserve the public Host, overwrite X-Forwarded-Proto with `https` on the TLS listener and X-Forwarded-For with a single verified client IP. Keep Authorization, streaming and cancellation intact. Disable caching and request/response logging of sensitive content. Use request and connection limits at the public edge. Keep peer, control, provider and unrelated inference ports private. For example, this [Caddy site](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy) can be added to an existing Caddyfile.
+
+```caddyfile
+chat.example.com {
+    reverse_proxy 127.0.0.1:53783 {
+        header_up Host {host}
+        header_up X-Forwarded-Proto https
+        header_up X-Forwarded-For {remote_host}
+    }
+}
+```
+
+Test over public HTTPS. Expect a key prompt at `/`, 401 at `/v1/models` without a key, and 404 at `/api/local/settings`, `/peer/info` and `/v1/network/capacity`. Test a normal scoped request. To turn it off remove the proxy route, read fresh settings and repeat the update with `"settings":{"mode":"off","port":53783}`. The separate HTTPS inference upstream uses its own port and settings.
+
 ## Other commands
 
 Use `--stdin` or `--file PATH` to send JSON to a command. The CLI prints JSON results on stdout and errors on stderr. Sensitive input belongs in a private file or stdin. Commands use the same inputs and validation as their matching Mango web controls.

@@ -20,6 +20,8 @@ internal sealed partial class PeerNetwork
     public void MapLocalLogs(RouteGroupBuilder local)
     {
         var routes = local.MapGroup("/logs");
+        routes.MapGet("/usage", (DateOnly from, DateOnly through, HttpContext context) =>
+            PeerRoutes.HandleAsync(context, token => ReadKeyUsageAsync(from, through, token)));
         routes.MapGet("", (DateOnly? day, string? key, string? source, int? limit, HttpContext context) =>
             PeerRoutes.HandleAsync(context, token => ReadLogViewAsync(context.Request, day, key, source, Math.Clamp(limit ?? 80, 1, 10000), token)));
         routes.MapGet("/collection", () =>

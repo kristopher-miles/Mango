@@ -60,6 +60,10 @@ Specialized controls open when you start a thread. Use the sliders beside the mo
 
 The browser stores the key, threads, submitted settings and attached input files for that origin. Switching browser profile, address, protocol or port can open a separate library. Download generated images and audio during the visit. After a reload, use the circular arrow below a response to restore its prompt, model, settings and attachments. Each saved thread has a sidebar menu for renaming or deleting it.
 
+**Public website · Reverse proxy** serves the locked workspace through a [dedicated HTTPS site](admin-cli.md#public-website-behind-an-https-proxy). Enter an existing Mango inference key. The site validates it before opening the local conversation library, which is separate for each key and site. **Remember this device** saves the key in this browser. Clear it on a shared computer. **Sign out** forgets the key and leaves saved threads on this device. Clear site data to erase them. Anyone with access to the browser profile or scripts on this origin may be able to read stored data.
+
+Hosted and direct clients use the same scopes, priorities, key revocation, scheduling and logging. Hosted mode excludes the network activity display and administrative routes. Each website listener defaults to 60 inference POSTs per key per fixed minute and four simultaneous POSTs per key across its domains. The limits reset on listener restart. They do not cap tokens or apply to traffic entering other listeners. A revoked key is denied once revocation reaches the node. A disconnected node can still accept previously known keys.
+
 ## Connect a local model server
 
 Choose a computer in **Serving** to see models from all its providers. Each row shows the provider name and address alongside a colored border. Search by model name, alias, provider, or address. **Manage provider** selects the connection for settings, refresh, and bulk serving controls. These controls affect only that provider.
@@ -210,6 +214,8 @@ The public upstream serves these methods and paths.
 - `POST /v1/systemone`
 
 ## Logs and retention
+
+Under **Requests → Usage and coverage**, select **From** and **Through** and choose **Calculate totals** for an inclusive range of up to 365 days. This reads existing retained client requests on demand, including collected records. Use the network collector for the best coverage. The report groups by key ID, excludes serving attempts, and flags partial days and missing token measurements. These are observed totals, subject to logging and retention settings. No separate token history is kept.
 
 Open **Logs and retention** to view the available history for a day, filter by key name or source address, and see original requests separately from serving attempts. **Collect from network** refreshes coverage and retrieves new records. The lowest reachable enrolled node collects at the end of the day in the shared IANA timezone. The view remains available with partial results while collection runs or a peer is offline.
 

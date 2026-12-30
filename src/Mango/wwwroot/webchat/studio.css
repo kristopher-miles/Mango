@@ -92,3 +92,13 @@ body[data-mode=systemone],.mode-choice[data-mode=systemone]{--tone:var(--vram)}
 }
 @media(max-width:380px){.studio .compose-actions .icon{width:27px}.studio .composer{padding:7px}.studio .compose-actions select{min-width:36px}}
 @supports not (field-sizing:content){.studio #prompt{resize:vertical}}
+#access,[data-locked] body.studio>:not(#access){display:none!important}
+[data-locked] body.studio{display:block;overflow:auto}
+[data-locked] #access{display:grid!important;place-items:center;min-height:100%;padding:20px}
+#access form{width:min(100%,380px);padding:30px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
+#access h1{margin:14px 0 8px}
+#access label{margin:18px 0 0}
+#access .remember{display:flex;flex-direction:row;align-items:center;gap:8px;font-weight:400}
+#access button{width:100%;margin-top:18px}
+#access-message{color:var(--warn);margin:12px 0 0}
+#access-message:empty{display:none}

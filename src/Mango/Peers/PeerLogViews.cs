@@ -51,7 +51,7 @@ internal sealed partial class PeerNetwork
                 if (entry.Kind == LogKind.Request)
                 {
                     requests++;
-                    AddUsage(keys, entry.KeyName ?? "Local session", entry);
+                    AddKeyUsage(keys, entry);
                     AddUsage(sources, entry.Source?.Address ?? "Unknown", entry);
                 }
                 if (entry.Kind == LogKind.Attempt)
@@ -112,25 +112,63 @@ internal sealed partial class PeerNetwork
         return result;
     }
 
-    private sealed class Usage(string name)
+    private async Task<object> ReadKeyUsageAsync(DateOnly from, DateOnly through, CancellationToken cancellation)
+    {
+        if (from > through || through.DayNumber - from.DayNumber >= 365)
+            throw new PeerFailure(400, "Choose a range of 1–365 days.");
+        var config = Logs.Configuration;
+        var zone = config.Policy.TimeZone;
+        var keys = new Dictionary<string, Usage>(StringComparer.Ordinal);
+        var partialDays = 0;
+        var snapshot = Snapshot;
+        for (var day = from; day <= through; day = day.AddDays(1))
+        {
+            var window = LogWindowFor(day, zone);
+            if (!Logs.Available(config.Epoch)) throw new PeerFailure(409, "Log history is unavailable. Refresh and retry.");
+            var collection = await Logs.ReadCollectionAsync(config.Epoch, day, zone, cancellation);
+            var coverage = await CoverageAsync(config, window, snapshot, collection, cancellation);
+            if (coverage.Any(source => source.Coverage != LogCoverage.Received || source.Shortened || source.Dropped))
+                partialDays++;
+            await foreach (var entry in LogEntriesAsync(config, window, cancellation))
+                if (entry.Kind == LogKind.Request) AddKeyUsage(keys, entry);
+        }
+        if (Logs.Configuration.Epoch != config.Epoch)
+            throw new PeerFailure(409, "Log history changed. Refresh and retry.");
+        return new { From = from, Through = through, TimeZone = zone, PartialDays = partialDays,
+            ByKey = keys.Values.OrderByDescending(row => row.Requests).ToArray() };
+    }
+
+    private sealed class Usage(string name, Guid? key = null)
     {
         public string Name { get; } = name;
+        public Guid? Key { get; } = key;
         public int Requests { get; set; }
         public long BytesIn { get; set; }
         public long BytesOut { get; set; }
+        public long PromptTokens { get; set; }
+        public long OutputTokens { get; set; }
+        public int MissingCounts { get; set; }
     }
 
-    private static void AddUsage(Dictionary<string, Usage> values, string name, LogEntry entry)
+    private static void AddKeyUsage(Dictionary<string, Usage> values, LogEntry entry) =>
+        AddUsage(values, entry.KeyName ?? "Local session", entry, entry.Key);
+
+    private static void AddUsage(Dictionary<string, Usage> values, string name, LogEntry entry, Guid? key = null)
     {
-        if (!values.TryGetValue(name, out var row))
+        var id = key?.ToString("N") ?? ":" + name;
+        if (!values.TryGetValue(id, out var row))
         {
-            var label = values.Count < 512 ? name : "Other";
-            if (!values.TryGetValue(label, out row))
-                values[label] = row = new(label);
+            if (key is not null || values.Count < 512) values[id] = row = new(name, key);
+            else if (!values.TryGetValue("", out row)) values[""] = row = new("Other");
         }
         row.Requests++;
         row.BytesIn += entry.RequestBytes ?? 0;
         row.BytesOut += entry.ResponseBytes ?? 0;
+        var prompt = entry.PromptTokens ?? entry.Usage?.PromptTokens;
+        var output = entry.OutputTokens ?? entry.Usage?.OutputTokens;
+        row.PromptTokens += prompt ?? 0;
+        row.OutputTokens += output ?? 0;
+        if (prompt is null || output is null) row.MissingCounts++;
     }
 
     private async Task<LogSource[]> CoverageAsync(LogConfiguration config, LogWindow window, PeerSnapshot snapshot,

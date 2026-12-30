@@ -105,6 +105,7 @@ try
     if (args is ["--update-checks"]) { await PeerChecks.TestUpdateAsync(directory); Console.WriteLine("Update checks passed."); return; }
     if (args is ["--firewall-checks"]) { TestFirewallScopes(); Console.WriteLine("Firewall checks passed."); return; }
     if (args is ["--webui-checks"]) { await WebUiChecks.RunAsync(directory); await TestHostAsync(directory); return; }
+    if (args is ["--website-checks"]) { await PeerChecks.WebsiteChecksAsync(directory); return; }
     if (args is ["--peer-recovery-checks"]) { await PeerChecks.RunRecoveryAsync(directory); return; }
     if (args is ["--provider-recovery-checks"]) { await ProviderRecoveryChecks.RunAsync(directory); return; }
     if (args is ["--startup-recovery-checks"]) { await StartupRecoveryChecks.RunAsync(directory); return; }
@@ -139,6 +140,7 @@ try
     TestFirewallScopes();
     await WebUiChecks.RunAsync(directory);
     await TestHostAsync(directory);
+    await PeerChecks.WebsiteChecksAsync(directory);
     await ProviderChecks.RunAsync();
     await StrataChecks.RunAsync(directory);
     await StrataChecks.CheckMediaRestartAsync(directory);
