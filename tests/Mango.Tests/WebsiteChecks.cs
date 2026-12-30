@@ -71,6 +71,20 @@ internal static partial class PeerChecks
             await Send("/", 403, origin:"https://foreign.example.com");
             await Send("/v1/models", 200, key, origin:"https://foreign.example.com");
             Check((await Send("/", 200, domain:"family.example.com")).Contains("data-website data-locked"), "locked website page");
+            foreach (var script in new[] { "conversation.js", "controls.js", "agent.mjs", "workspace.mjs", "formats.mjs", "codec-worker.mjs" })
+                Check((await Send("/" + script, 200)).Length > 100, $"Webchat serves {script}");
+            foreach (var codec in new[] { "zip", "forms", "pdf", "pdf.worker" })
+            {
+                using var asset = new HttpRequestMessage(HttpMethod.Get, upstream + $"/codecs/{codec}.mjs");
+                asset.Headers.Host = "chat.example.com";
+                asset.Headers.Add("X-Forwarded-Proto", "https");
+                using var module = await http.SendAsync(asset);
+                Check(module.IsSuccessStatusCode && module.Content.Headers.ContentEncoding.Contains("gzip") &&
+                    module.Content.Headers.ContentType?.MediaType == "text/javascript", "compressed " + codec);
+                using var gzip = new System.IO.Compression.GZipStream(await module.Content.ReadAsStreamAsync(), System.IO.Compression.CompressionMode.Decompress);
+                await gzip.CopyToAsync(Stream.Null);
+            }
+            await Send("/codecs/missing.mjs", 404);
             foreach (var route in new[] { "/api/local/settings", "/peer/info", "/webchat", "/v1/network/capacity", "/v1/network/capabilities" })
                 await Send(route, 404, key);
             await Send("/v1/models", 401);

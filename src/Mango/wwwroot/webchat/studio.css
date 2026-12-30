@@ -102,3 +102,61 @@ body[data-mode=systemone],.mode-choice[data-mode=systemone]{--tone:var(--vram)}
 #access button{width:100%;margin-top:18px}
 #access-message{color:var(--warn);margin:12px 0 0}
 #access-message:empty{display:none}
+
+/* Workspace controls and compact activity */
+#tool-menu{position:relative}
+#tool-menu.enabled{color:var(--tone);background:var(--green-soft)}
+#tool-menu small{position:absolute;right:1px;bottom:0;background:var(--tone);color:var(--canvas);font:600 10px/14px system-ui;width:14px;border-radius:50%}
+#tool-choices{position:fixed;margin:0;top:auto;right:auto;padding:5px;background:var(--surface);color:var(--ink);width:206px;border:1px solid var(--line);border-radius:12px;box-shadow:0 6px 26px #0002}
+.studio .setting,.file-heading{display:flex;align-items:center;flex-direction:row;gap:8px;font-size:13px;margin:0;padding:6px;min-height:34px;font-weight:500;overflow-wrap:anywhere}
+.studio label.setting:has([type=checkbox]){cursor:pointer}
+.studio label.setting:hover{background:var(--hover);border-radius:7px}
+.studio .setting input,.setting button,.file-heading small{margin-left:auto}
+.setting input[type=number]{width:75px;text-align:right}
+.studio .setting input[type=checkbox]{appearance:none;cursor:pointer;background:var(--muted);position:relative;width:30px;min-width:30px;height:17px;min-height:17px;padding:0;border:0;border-radius:12px;transition:background .15s}
+.studio .setting input[type=checkbox]::after{content:"";display:block;border-radius:50%;position:absolute;left:3px;top:3px;width:11px;height:11px;background:white;transition:transform .18s}
+.studio .setting input[type=checkbox]:checked{background:var(--green)}
+.studio .setting input[type=checkbox]:checked::after{transform:translateX(13px)}
+#settings-dialog form{gap:2px}
+#settings-dialog .dialog-actions{margin-top:10px}
+#settings-tools:not(:empty){border-block:1px solid var(--line);padding-block:4px;margin-block:6px}
+#edit-dialog{max-width:min(620px,94vw)}
+#edit-text{width:100%;min-height:140px;max-height:60dvh;resize:vertical;font:inherit;background:var(--canvas);color:var(--ink);border:1px solid var(--line);border-radius:10px;padding:10px}
+.studio .turn{margin-bottom:18px}
+.studio .turn>.facts{justify-content:flex-end;gap:4px;margin-top:2px}
+.turn>.facts .icon{width:24px;height:23px;min-height:23px;opacity:.58}
+.turn>.facts .icon:hover{opacity:1}
+.turn>.facts .glyph,.activity-log .glyph,.file-heading .glyph{width:15px;height:15px}
+.studio .turn>.facts+.result,.activity-log~.result{margin-top:4px}
+.studio .turn .turn-status{font-size:12px;color:var(--muted)}
+.turn:has(.activity-log.running) .turn-status{display:none}
+.activity-log{margin:0 0 6px;font-size:12px;color:var(--muted);min-width:0}
+.activity-log summary{display:flex;align-items:center;gap:7px;cursor:pointer;width:fit-content;max-width:100%;min-height:26px;padding:2px 5px;border-radius:6px;list-style:none;transition:background .15s}
+.activity-log summary::-webkit-details-marker{display:none}
+.activity-log summary:hover{background:var(--hover);color:var(--ink)}
+.activity-log summary span,.file-heading strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.activity-log summary small{font-variant-numeric:tabular-nums;font-size:11px}
+.activity-log>summary .glyph:first-child,.activity-log details summary .glyph:last-child{width:12px;height:12px;transition:transform .18s}
+.activity-log[open]>summary .glyph:first-child,.activity-log details[open] summary .glyph:last-child{transform:rotate(90deg)}
+.activity-log.running>summary .glyph:nth-child(2){color:var(--tone);animation:working 1s ease-in-out infinite alternate}
+.activity-log.running>summary span{color:var(--ink)}
+.activity-log details{margin-left:11px;padding-left:9px;border-left:1px solid var(--line);animation:reveal .15s ease-out}
+.activity-log .failed summary{color:var(--warn)}
+.activity-log pre{color:var(--ink);background:var(--hover);max-height:230px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;border-radius:8px;margin:3px 0 8px;font:12px/1.5 ui-monospace,monospace}
+.deliveries{display:flex;gap:7px;flex-wrap:wrap;align-items:flex-start}
+.delivery{margin:3px 0 7px;max-width:100%;width:260px;border:1px solid var(--line);background:var(--surface);border-radius:12px;overflow:hidden;animation:reveal .2s ease-out}
+.delivery:has(audio){width:min(300px,100%)}
+.delivery img,.delivery audio{display:block;width:100%;max-height:min(30dvh,240px);object-fit:contain}
+.delivery audio{height:42px}
+.file-heading{padding:6px 10px}
+.file-heading small{white-space:nowrap;color:var(--muted)}
+.file-heading a{color:var(--tone);display:grid;place-items:center;width:28px;height:28px;border-radius:6px}
+.file-heading a:hover{background:var(--hover)}
+.file-preview{background:var(--hover);white-space:pre-line;overflow-wrap:anywhere;font-size:12px;line-height:17px;padding:10px 12px;max-height:71px;overflow:hidden;color:var(--muted)}
+.studio .response-foot .icon{flex:none}
+@media(max-width:480px){.studio .response-info{flex:1 1 150px}.response-info{gap:3px 5px}.response-info span~span::before{margin-right:5px}}
+.studio .response-info{flex:1 1 auto}
+.studio .response-foot{flex-wrap:wrap}
+@keyframes working{from{opacity:.45;transform:scale(.9)}to{opacity:1;transform:scale(1.08)}}
+@keyframes reveal{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){.studio *,.studio *::after{animation:none!important;transition:none!important}}

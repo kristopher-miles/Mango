@@ -42,12 +42,16 @@ function notice(message = "") { $("#feedback").textContent = message; }
 function storageError(error) { notice("Browser storage: " + error.message); }
 function openDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(libraryName, 1);
+    const req = indexedDB.open(libraryName, 2);
     req.onupgradeneeded = () => {
+      req.result.createObjectStore("spaces",{keyPath:"session"});
+      if (req.result.objectStoreNames.contains("sessions")) return;
       req.result.createObjectStore("sessions", {keyPath:"id"});
       req.result.createObjectStore("turns", {keyPath:"id"}).createIndex("session","session");
     };
-    req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
+    req.onblocked = () => notice("Close older Webchat tabs to upgrade saved chats.");
+    req.onsuccess = () => { req.result.onversionchange=()=>req.result.close(); resolve(req.result); };
+    req.onerror = () => reject(req.error);
   });
 }
 function readRows(table, session) {
@@ -59,7 +63,7 @@ function readRows(table, session) {
 }
 function write(change) {
   return new Promise((resolve, reject) => {
-    const tx = database.transaction(["sessions","turns"],"readwrite");
+    const tx = database.transaction(["sessions","turns","spaces"],"readwrite");
     tx.oncomplete = resolve; tx.onabort = () => reject(tx.error || new Error("Session changed in another tab."));
     change(tx.objectStore("sessions"), tx.objectStore("turns"), tx);
   });
@@ -102,6 +106,7 @@ function modelControls() {
   $("#model").title = current.model || "Model";
   $("#effort").title = "Reasoning effort" + (effort.value ? " · " + effort.value : "");
   $("#cancel").hidden = inFlight?.turn.session !== current.id;
+  toolControls();
   for (const choice of document.querySelectorAll("#new-dialog [data-mode]")) {
     choice.disabled = !!key && !!models.length && !models.some(m => m.capabilities?.includes(choice.dataset.mode));
     choice.title = choice.disabled ? "No available model for " + choice.textContent : choice.textContent;
@@ -153,6 +158,7 @@ function setLibrary(open) {
 }
 async function choose(session) {
   const epoch = ++browsing;
+  releasePreviews();
   current = {...session, settings:structuredClone(session.settings)};
   document.body.dataset.mode = current.mode;
   files = []; turns = []; $("#prompt").value = ""; $("#prompt").placeholder = modes[current.mode][2];
@@ -249,11 +255,22 @@ function turnArticle(t) {
   });
   article.append(node("span","You","sr-only"),node("p",t.prompt,"user-message"));
   const facts = node("div",null,"facts");
-  const tags = [...t.files.map(f => f.name),...Object.entries(t.settings)
+  const tags = [...t.files.map(f => f.name),...(t.uploads || []).map(path=>path.split("/").at(-1)),...Object.entries(t.settings)
     .filter(([k,v]) => v !== "" && k !== "questions").map(([k,v]) => k.replaceAll("_"," ")+" · "+v)];
   facts.append(...tags.map(tag => node("span",tag,"fact"))); article.append(facts);
   const footer = node("footer",null,"response-foot");
   footer.append(responseInfo(t),reuse);
+  if(t.mode==="chat") {
+    facts.append(button("Edit and fork","edit",()=>editMessage(t,true)));
+    if(t.actions) {
+      const log=node("details",null,"activity-log");
+      log.append(node("summary")); article.append(log); drawActivity(t,log);
+      const div=node("div",null,"deliveries");article.append(div);renderFiles(t,div);
+    }
+    const fork=button("Fork conversation","fork",()=>forkThread(t));
+    const edit=button("Edit reply","edit",()=>editMessage(t,false));
+    fork.hidden=edit.hidden=!t.complete;footer.append(fork,edit);
+  }
   if (!mediaMode(t.mode)) {
     const copy = button("Copy response","copy",event => copyResponse(event.currentTarget,t.output));
     copy.hidden = !t.output; footer.append(copy);
@@ -280,11 +297,20 @@ async function copyResponse(control, output) {
 function responseInfo(t) {
   const info = node("div",null,"response-info");
   info.append(glyph(modes[t.mode][1]),node("span",t.model));
+  if(t.editedAt) {
+    const date=new Date(t.editedAt);
+    const stamp=node("span","Edited "+date.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"}));
+    stamp.title=date.toLocaleString();info.append(stamp);
+  }
   const m = t.metrics;
   if (!m) return info;
   const metric = (text,title) => { const item = node("span",text); item.title = title; info.append(item); };
   if (Number.isFinite(m.elapsedMs)) metric((m.elapsedMs/1000).toLocaleString(undefined,{maximumFractionDigits:1})+" s","Elapsed request time including queue and transfer");
-  if (m.tokens != null) metric(m.tokens.toLocaleString()+" tokens","Output tokens reported for this response");
+  if (m.tokens != null || m.input != null || m.total != null) {
+    const total=m.total ?? (m.tokens!=null && m.input!=null?m.tokens+m.input:null);
+    metric((m.partial?"≥ ":"")+(total??m.tokens??m.input).toLocaleString()+(total!=null?" tokens":m.tokens!=null?" tokens out":" tokens in"),
+      "Input "+(m.input??"unknown")+" · Output "+(m.tokens??"unknown")+" · Cached "+(m.cached??"unknown")+(m.partial?" · Partial usage":""));
+  } else if(t.complete && t.mode==="chat") metric("— tokens","Provider did not report usage");
   if (m.rate > 0) metric(m.rate.toLocaleString(undefined,{maximumFractionDigits:1})+" tok/s","Provider generation speed for this response");
   else if (m.elapsedMs > 0 && t.complete && t.mode === "chat") {
     const counted = m.tokens != null;
@@ -294,6 +320,7 @@ function responseInfo(t) {
   return info;
 }
 function readMetrics(data, t) {
+  conversation.measure(data,t.metrics);
   const tokens = data.usage?.completion_tokens ?? data.timings?.predicted_n;
   const rate = data.timings?.predicted_per_second;
   if (Number.isInteger(tokens) && tokens >= 0) t.metrics.tokens = tokens;
@@ -368,6 +395,8 @@ function updateResult(t, finished = false) {
     footer.querySelector(".response-info").replaceWith(responseInfo(t));
     const copy = footer.querySelector('[aria-label="Copy response"]');
     if (copy) copy.hidden = !t.output;
+    for(const el of footer.querySelectorAll('[aria-label="Edit reply"],[aria-label="Fork conversation"]')) el.hidden=!t.complete;
+    drawActivity(t);
   }
   if (follow) bottom();
   return follow;
@@ -377,10 +406,15 @@ const dataUrl = blob => new Promise((resolve,reject) => {
   reader.onerror = () => reject(reader.error); reader.readAsDataURL(blob);
 });
 function isText(f) { return f.type.startsWith("text/") || /\.(txt|md|csv|tsv|jsonl?|toml|xml|ya?ml|log|js|ts|py|cs|html|css|c|cpp|rs|sh|ps1)$/i.test(f.name); }
-async function chatContent(t) {
+async function chatContent(t,signal) {
+  if(t.uploads?.length) return [t.prompt,"Attached in workspace: "+t.uploads.join(", ")].join("\n");
   if (!t.files.length) return t.prompt;
   const parts = t.prompt ? [{type:"text", text:t.prompt}] : [];
   for (const f of t.files) {
+    if (/\.(docx|pdf)$/i.test(f.name)) {
+      const {extract}=await import("./formats.mjs");
+      parts.push({type:"text",text:f.name+"\n"+await extract(f,signal)}); continue;
+    }
     if (isText(f)) { parts.push({type:"text",text:f.name+"\n"+await f.text()}); continue; }
     const url = await dataUrl(f);
     if (f.type.startsWith("image/")) parts.push({type:"image_url",image_url:{url}});
@@ -390,13 +424,17 @@ async function chatContent(t) {
   }
   return parts;
 }
-async function bodyFor(t, history) {
+async function bodyFor(t, history,signal) {
   const s = Object.fromEntries(Object.entries(t.settings).filter(([,v]) => v !== "" && v != null));
   const body = {model:t.model};
   if (t.mode === "chat") {
     const messages = [];
     for (const previous of [...history.filter(turn => turn.complete && turn.output),t]) {
-      messages.push({role:"user",content:await chatContent(previous)});
+      const selected=previous===t;
+      const content=!selected && previous.uploads?.length ? previous.prompt+"\n[Previous workspace inputs]" :
+        !selected && previous.files.some(f=>!isText(f) || f.size>16384) ?
+          previous.prompt+"\n[Earlier files: "+previous.files.map(f=>f.name).join(", ")+"]" : await chatContent(previous,signal);
+      messages.push({role:"user",content});
       if (previous !== t) messages.push({role:"assistant",content:previous.output});
     }
     return {...body,...s,messages,stream:true,stream_options:{include_usage:true}};
@@ -446,9 +484,12 @@ async function apiFetch(path, options = {}, credential = key) {
   }
   return response;
 }
-async function streamChat(response, t) {
+async function streamChat(response, t, agent=false) {
+  const parsed=conversation.messageReader();
   if (!response.headers.get("content-type")?.includes("text/event-stream")) {
-    const json = await response.json(); readMetrics(json,t); t.output = json.choices?.[0]?.message?.content;
+    const json = await response.json(); readMetrics(json,t);
+    if(agent) { parsed.push(json.choices?.[0]?.message);return parsed.result(); }
+    t.output = json.choices?.[0]?.message?.content;
     if (!t.output) throw new Error("The model returned no message."); return;
   }
   const reader = response.body.getReader(), decoder = new TextDecoder();
@@ -461,7 +502,8 @@ async function streamChat(response, t) {
     const json = JSON.parse(data); if (json.error) throw new Error(json.error.message || "Generation failed.");
     readMetrics(json,t);
     const choice = json.choices?.[0];
-    if (typeof choice?.delta?.content === "string") t.output += choice.delta.content;
+    if(agent) parsed.push(choice?.delta ?? choice?.message);
+    else if (typeof choice?.delta?.content === "string") t.output += choice.delta.content;
   }
   try {
     while (!finished) {
@@ -469,7 +511,7 @@ async function streamChat(response, t) {
       const lines = pending.split("\n"); pending = lines.pop();
       for (const value of lines) line(value);
       if (chunk.done) { line(pending); break; }
-      if (current.id === t.session && Date.now()-lastPaint > 100) {
+      if (!agent && current.id === t.session && Date.now()-lastPaint > 100) {
         updateResult(t); lastPaint = Date.now();
       }
     }
@@ -480,7 +522,14 @@ async function streamChat(response, t) {
       try { await reader.closed; } catch {} finally { clearTimeout(timeout); }
     } else await reader.cancel().catch(() => {});
   }
+  if (agent && finished) return parsed.result();
   if (!finished || !t.output) throw new Error(finished ? "The model returned no message." : "The stream ended early.");
+}
+function imageBlob(item) {
+  if (!item.b64_json) throw new Error("Expected inline image data.");
+  const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(item.b64_json) : Uint8Array.from(atob(item.b64_json),c => c.charCodeAt(0));
+  const type = bytes[0] === 255 ? "image/jpeg" : bytes[0] === 82 ? "image/webp" : "image/png";
+  return new Blob([bytes],{type});
 }
 async function receive(response,t) {
   if (t.mode === "chat") return streamChat(response,t);
@@ -493,16 +542,96 @@ async function receive(response,t) {
   readMetrics(data,t);
   if (t.mode === "images") {
     if (!data.data?.length) throw new Error("The model returned no images.");
-    const blobs = data.data.map(item => {
-      if (!item.b64_json) throw new Error("Expected inline image data.");
-      const bytes = Uint8Array.fromBase64 ? Uint8Array.fromBase64(item.b64_json) : Uint8Array.from(atob(item.b64_json),c => c.charCodeAt(0));
-      const type = bytes[0] === 255 ? "image/jpeg" : bytes[0] === 82 ? "image/webp" : "image/png";
-      return new Blob([bytes],{type});
-    });
+    const blobs = data.data.map(imageBlob);
     memory.set(t.id,{urls:blobs.map(b => URL.createObjectURL(b)),ext:blobs[0].type.split("/")[1]}); return;
   }
   t.output = t.mode === "systemone" ? data.answers : t.mode === "embeddings" ? data.data?.map(row => row.embedding) : data.text;
   if (t.output == null) throw new Error("The response is missing its result.");
+}
+function requestJSON(body) {
+  const content=JSON.stringify(body);
+  if(key.startsWith("mango_") && content.includes(key)) throw Error("Remove the API key from the message or attached content.");
+  if(new TextEncoder().encode(content).length>64*1024**2) throw Error("Request exceeds 64 MiB. Reduce attachments or start a new chat.");
+  return content;
+}
+function agentContext(t,signal,options,catalog,enabled,context,history) {
+  const selected=catalog.find(m=>m.id===t.model), auth=key, allowed=scopes;
+  let adjusted=context;
+  async function post(mode,body) {
+    const content=requestJSON(body);
+    for(let attempt=0;;attempt++) {
+      signal.throwIfAborted();
+      try {
+        return await apiFetch(endpoints[mode],{method:"POST",headers:{"Content-Type":"application/json"},
+          body:content,signal:AbortSignal.any([signal,AbortSignal.timeout(600000)])},auth);
+      } catch(error) {
+        // A 429 explicitly refused admission. A broken connection could have completed a generation.
+        if(error.status!==429 || attempt>=Math.min(options.retries,2)) throw error;
+        const wait=attempt?60000:2000;
+        const status=document.getElementById("turn-"+t.id)?.querySelector(".activity-log>summary span");
+        if(status) status.textContent="Request limit · retrying in "+(wait/1000)+"s";
+        await new Promise((resolve,reject)=>{
+          const timer=setTimeout(()=>{ signal.removeEventListener("abort",stop);resolve(); },wait);
+          function stop() {clearTimeout(timer);reject(signal.reason);}
+          signal.addEventListener("abort",stop,{once:true});
+        });
+      }
+    }
+  }
+  return {t,enabled,context,models:catalog,preferences:options,signal,db:database,confirm:replaceSpaces,
+    usedBefore:history.some(row=>row.generation),
+    canSee:type=>(!allowed || allowed.has(type+"input")) && (selected.input_modalities?.includes(type) ||
+      type==="image" && selected.capabilities.includes("vision")),
+    input:file=>chatContent({files:[file],prompt:"Requested file "+file.name},signal),
+    attach:file=>attachResult(t,file,signal),
+    checkpoint:()=> {
+      if(t.files.length) return;
+      return write((ss,ts,tx)=>{
+        const req=ss.get(t.session);
+        req.onsuccess=()=>{ if(req.result) ts.put(t);else tx.abort(); };
+      });
+    },
+    trace:event=>{
+      if(event!==t.actions.at(-1)) t.actions.push(event);
+      if(current.id===t.session) { const follow=nearBottom();drawActivity(t);if(follow)bottom(); }
+    },
+    async complete(base,system,past,user,active,media,tighter) {
+      const inputType=media?.some(part=>part.type==="image_url")?"image":media?"audio":"text";
+      const capacity=Math.min(adjusted,selected.context_size_by_input?.[inputType] || context);
+      const messages=conversation.fit({system,past,user,active,media,tools:base.tools,context:capacity,tighter});
+      const response=await post("chat",{...base,messages});
+      const request={metrics:{}};
+      try {return await streamChat(response,request,true);}
+      finally {
+        conversation.accumulate(t.metrics,request.metrics);
+        if(request.metrics.input>capacity*.80) adjusted=Math.floor(capacity*.82);
+      }
+    },
+    async generate(name,model,args) {
+      const image=name==="image", mode=image?"images":"speech";
+      const response=await post(mode,image?{model,prompt:args.prompt,n:1,response_format:"b64_json"}:
+        {model,input:args.text,response_format:"wav"});
+      const max=image?32*1024**2:22*1024**2;
+      const reader=response.body.getReader(), chunks=[];
+      let size=0;
+      while(true) {
+        const {value,done}=await reader.read();
+        if(done) break;
+        if((size+=value.byteLength)>max) {await reader.cancel();throw Error("Media too large. Request a smaller output.");}
+        chunks.push(value);
+      }
+      if(!size) throw Error("Media result was empty.");
+      if(!image) {
+        const type=response.headers.get("content-type")?.split(";")[0];
+        if(type!=="application/octet-stream" && !type?.startsWith("audio/")) throw Error("Expected audio.");
+        return {blob:new Blob(chunks,{type:type.startsWith("audio/")?type:"audio/wav"}),ext:type==="audio/mpeg"?"mp3":"wav"};
+      }
+      const data=JSON.parse(await new Blob(chunks).text());
+      if(data.usage) {const usage={};conversation.measure(data,usage);conversation.accumulate(t.metrics,usage);}
+      const blob=imageBlob(data.data?.[0] || {});
+      return {blob,ext:blob.type.split("/")[1]};
+    }
+  };
 }
 async function submit(event) {
   event.preventDefault();
@@ -516,17 +645,30 @@ async function submit(event) {
   if (s.mode === "chat" && !$("#effort").value) delete s.settings.reasoning_effort;
   const t = {id:uid(),session:s.id,at:s.at,mode:s.mode,model:s.model,prompt,files:[...files],settings:s.settings};
   const controller = new AbortController();
+  const history=turns.slice(), catalog=models, options=preferences;
+  const enabled=Object.fromEntries(toolChoices().filter(k=>options[k]).map(k=>[k,true]));
+  const selected=catalog.find(m=>m.id===t.model);
+  const context=selected?.context_size_by_input?.text || selected?.context_size || (Object.keys(enabled).length?8192:65536);
   inFlight = {turn:t,controller}; modelControls(); notice();
   let saved = false, started;
   try {
-    const body = await bodyFor(t,turns);
+    let agent,ctx;
+    if(Object.keys(enabled).length) {
+      agent=await import("./agent.mjs");
+      ctx=agentContext(t,controller.signal,options,catalog,enabled,context,history);
+      if(!await agent.prepare(ctx)) return;
+    }
+    if(t.mode==="chat" && t.files.reduce((n,f)=>n+f.size,0)>64*1024**2) throw Error("Attachments exceed 64 MiB.");
+    const body = await bodyFor(t,history,controller.signal);
+    if(!agent && t.mode==="chat") body.messages=conversation.fit({past:body.messages.slice(0,-1),user:body.messages.at(-1),context});
+    controller.signal.throwIfAborted();
     await write((ss,ts,tx) => {
       function save() { ss.put(s); ts.add(t); }
       if (isNew) save(); else { const req = ss.get(s.id); req.onsuccess = () => req.result ? save() : tx.abort(); }
     });
     saved = true; sessions = [s,...sessions.filter(item => item.id !== s.id)];
     if (current.id === s.id) {
-      current = {...s,settings:structuredClone(s.settings)};
+      current = {...s,model:current.model,settings:structuredClone(current.settings)};
       files = []; $("#prompt").value = ""; renderOptions(); drawFiles();
       if (!turns.some(row => row.id === t.id)) { turns.push(t); $("#turns").append(turnArticle(t)); }
       $("#options").hidden = true; $("#adjust").setAttribute("aria-expanded","false");
@@ -534,9 +676,13 @@ async function submit(event) {
     }
     const multipart = body instanceof FormData;
     t.metrics = {}; started = performance.now();
-    const response = await apiFetch(endpoints[t.mode], {method:"POST",headers:multipart ? {} : {"Content-Type":"application/json"},
-      body:multipart ? body : JSON.stringify(body),signal:controller.signal});
-    await receive(response,t); t.complete = true;
+    if(agent) t.output=await agent.run(ctx,body);
+    else {
+      const response = await apiFetch(endpoints[t.mode], {method:"POST",headers:multipart ? {} : {"Content-Type":"application/json"},
+        body:multipart ? body : requestJSON(body),signal:controller.signal});
+      await receive(response,t);
+    }
+    t.complete = true;
   } catch (error) {
     t.error = controller.signal.aborted ? "Generation stopped." : error.message;
     if (current.id === s.id) notice(t.error);
@@ -547,7 +693,7 @@ async function submit(event) {
       catch (error) { storageError(error); }
     }
     inFlight = null; modelControls();
-    if (current.id === s.id) {
+    if (saved && current.id === s.id) {
       const follow = updateResult(t,true);
       if (follow && t.complete && t.mode === "images") {
         const gallery = document.getElementById("turn-" + t.id)?.querySelector(".gallery");
@@ -564,8 +710,9 @@ async function refresh() {
   const epoch = ++catalogEpoch;
   if (!key) { models = []; modelControls(); return; }
   try {
-    const data = await (await apiFetch("models")).json();
+    const response=await apiFetch("models"), data=await response.json();
     if (epoch !== catalogEpoch) return;
+    if(response.headers.has("Mango-Scopes")) scopes=new Set(response.headers.get("Mango-Scopes").split(","));
     models = data.data; modelControls();
   } catch (error) { if (epoch === catalogEpoch) { models = []; modelControls(); notice(error.message); } }
 }
@@ -667,6 +814,7 @@ async function boot() {
   document.body.classList.toggle("embedded",window.self !== window.top);
   initThreadChoices();
   current = firstDraft();
+  setupPreferences();
   const cancel = button("Stop generation","close",() => inFlight?.controller.abort()); cancel.id = "cancel"; cancel.hidden = true;
   $("#send").before(cancel);
   $("#attach").replaceChildren(glyph("add")); $("#adjust").replaceChildren(glyph("system"));
@@ -679,6 +827,7 @@ async function boot() {
     event.preventDefault();
     try {
       const next = $("#credential").value.trim();
+      if(next!==key) inFlight?.controller.abort();
       if (next) localStorage.setItem("mango.webchat.key",next); else localStorage.removeItem("mango.webchat.key");
       key = next; catalogEpoch++; models = []; samples = []; $("#pulse").hidden = true; $("#pulse polyline").setAttribute("points","");
       $("#credential").value = ""; $("#key-dialog").close(); notice(); await refresh(); await poll();
@@ -709,7 +858,8 @@ async function boot() {
     if (!s.at || inFlight || !await editSessionDialog(s,false)) return;
     try {
       const rows = await readRows("turns",s.id);
-      await write((ss,ts) => {
+      await write((ss,ts,tx) => {
+        tx.objectStore("spaces").delete(s.id);
         ss.delete(s.id); const req = ts.index("session").openCursor(s.id);
         req.onsuccess = () => { const cursor = req.result; if (cursor) { cursor.delete(); cursor.continue(); } };
       });
@@ -723,6 +873,7 @@ async function boot() {
   };
   if (!website) window.addEventListener("storage", event => {
     if (event.key === "mango.webchat.key" || event.key === null) {
+      inFlight?.controller.abort();
       key = localStorage.getItem("mango.webchat.key") || ""; models = []; samples = [];
       $("#pulse").hidden = true; $("#pulse polyline").setAttribute("points",""); refresh();
     }

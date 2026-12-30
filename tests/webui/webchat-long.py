@@ -16,7 +16,7 @@ ASSETS = ROOT / "src/Mango/wwwroot"
 SAMPLE = ROOT / "docs/design/webchat/long-chat.html"
 SEED = """async rows => {
   const db = await new Promise((resolve, reject) => {
-    const request = indexedDB.open("mango.webchat", 1);
+    const request = indexedDB.open("mango.webchat");
     request.onsuccess = () => resolve(request.result); request.onerror = () => reject(request.error);
   });
   const tx = db.transaction(["sessions", "turns"], "readwrite");
@@ -33,7 +33,8 @@ READ = """nodes => nodes.map(n => ({
   prompt:n.querySelector(":scope > p").textContent, answer:n.querySelector(".result p").textContent
 }))"""
 ASSET_PATHS = {"/": "webchat/index.html", "/studio.css": "webchat/studio.css", "/studio.js": "webchat/studio.js",
-               **{"/"+f: f for f in ("mango.css", "theme.js", "mango.svg", "glyphs.svg")}}
+               **{"/"+f: f for f in ("mango.css", "theme.js", "mango.svg", "glyphs.svg")},
+               **{"/"+f: "webchat/"+f for f in ("conversation.js", "controls.js")}}
 
 
 class Replay(BaseHTTPRequestHandler):

@@ -207,6 +207,12 @@ internal sealed class WebChatHost(string directory, PeerNetwork peers) : IAsyncD
                 await peers.InferenceAsync(context, next, localSession: false);
             else await next(context);
         });
+        app.Use(async (context, next) =>
+        {
+            if (context.Request.Path.Equals("/v1/models", StringComparison.OrdinalIgnoreCase) && InferenceAccess.Of(context) is { } access)
+                context.Response.Headers["Mango-Scopes"] = string.Join(',', access.Scopes.Select(s => s.ToString().ToLowerInvariant()));
+            await next(context);
+        });
         if (website != null)
         {
             app.Use(website.AfterAuthorizationAsync);
@@ -215,12 +221,27 @@ internal sealed class WebChatHost(string directory, PeerNetwork peers) : IAsyncD
         else app.MapGet("/", () => Results.File(Path.Combine(assets, "webchat/index.html"), "text/html"));
         foreach (var (url, file, type) in new[]
         {
+            ("/agent.mjs", "webchat/agent.mjs", "text/javascript"),
+            ("/workspace.mjs", "webchat/workspace.mjs", "text/javascript"),
+            ("/formats.mjs", "webchat/formats.mjs", "text/javascript"),
+            ("/codec-worker.mjs", "webchat/codec-worker.mjs", "text/javascript"),
+            ("/codecs/NOTICE.txt", "webchat/codecs/NOTICE.txt", "text/plain"),
             ("/studio.css", "webchat/studio.css", "text/css"),
+            ("/conversation.js", "webchat/conversation.js", "text/javascript"),
+            ("/controls.js", "webchat/controls.js", "text/javascript"),
             ("/studio.js", "webchat/studio.js", "text/javascript"), ("/theme.js", "theme.js", "text/javascript"),
             ("/mango.css", "mango.css", "text/css"), ("/mango.svg", "mango.svg", "image/svg+xml"),
             ("/glyphs.svg", "glyphs.svg", "image/svg+xml")
         })
             app.MapGet(url, () => Results.File(Path.Combine(assets, file), type));
+        foreach (var module in new[] { "zip", "forms", "pdf", "pdf.worker" })
+        {
+            app.MapGet($"/codecs/{module}.mjs", (HttpContext context) =>
+            {
+                context.Response.Headers.ContentEncoding = "gzip";
+                return Results.File(Path.Combine(assets, "webchat", "codecs", module + ".mjs.gz"), "text/javascript");
+            });
+        }
         ProviderRoutes.MapInference(app, peers);
         try { await app.StartAsync(cancellation); return app; }
         catch { await app.DisposeAsync(); throw; }

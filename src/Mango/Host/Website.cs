@@ -60,14 +60,8 @@ internal sealed class Website(WebsiteSettings settings, string assets)
     public async Task AfterAuthorizationAsync(HttpContext context, RequestDelegate next)
     {
         var access = InferenceAccess.Of(context);
-        if (access?.KeyId is not { } id)
+        if (access?.KeyId is not { } id || HttpMethods.IsGet(context.Request.Method))
         {
-            await next(context); // Static Webchat assets.
-            return;
-        }
-        if (HttpMethods.IsGet(context.Request.Method))
-        {
-            context.Response.Headers["Mango-Scopes"] = string.Join(',', access.Scopes.Select(s => s.ToString().ToLowerInvariant()));
             await next(context);
             return;
         }
