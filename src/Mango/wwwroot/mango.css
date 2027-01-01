@@ -564,8 +564,15 @@ button[aria-pressed=true].quiet,.inventory-row[aria-pressed=true]{color:var(--gr
 .monitor-device{margin:0 14px;padding:9px 0 0;border-top:1px solid var(--line)}
 #activity-memory .monitor-note{padding:0 0 9px}
 .monitor-paths,.monitor-models{padding:0 13px;max-height:228px;overflow:auto;scrollbar-gutter:stable}
-.monitor-route{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 8px;align-items:baseline;padding:7px 0;border-bottom:1px solid var(--line)}
-.monitor-route:last-child{border:0}.monitor-route-name{gap:7px;flex-wrap:wrap;font-size:12px;line-height:1.3;overflow-wrap:anywhere}
+.monitor-route{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:1px 8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--line)}
+.monitor-route:last-child{border:0}.monitor-route-name{gap:6px;padding-left:6px;font-size:11px;line-height:1.3;color:var(--muted)}
+.monitor-route,.monitor-tile .monitor-request{--key-color:var(--muted);position:relative;padding-left:7px}
+.monitor-route::before,.monitor-tile .monitor-request::before{content:"";position:absolute;inset:5px auto 5px 0;width:4px;border-radius:2px;background:var(--key-color)}
+.monitor-tile .monitor-request::before{inset-block:0}
+.monitor-request{display:flex;align-items:center;gap:8px;min-width:0;font-size:12px}
+.monitor-request-key{flex:none;max-width:55%;padding:1px 6px;border-radius:3px;background:color-mix(in srgb,var(--key-color) 23%,var(--surface));color:var(--ink)}
+.monitor-request-key,.monitor-route-model,.monitor-route-name>span:not(.monitor-direction){white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.monitor-request .monitor-state,.monitor-route .monitor-state{margin-left:auto}
 .monitor-direction{position:relative;display:inline-flex;align-items:center;justify-content:center;min-width:27px;color:var(--green);font-size:16px}
 .monitor-state{font-size:11px;color:var(--muted);text-transform:capitalize}
 .monitor-state[data-state=running]{color:var(--green)}.monitor-state:is([data-state=loading],[data-state=waiting]){color:var(--warn)}

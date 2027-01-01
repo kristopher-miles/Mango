@@ -106,6 +106,8 @@ Mango accepts cross-origin requests without cookies. Use the default Fetch crede
 
 Open **Activity** for time-based charts of network demand, available serving slots, and reported prompt and output token throughput. **Composite** aligns the fleet charts and contributor comparisons on one timeline. **Split** shows the contributor histories in individual tiles. Inspect a node for its resource readings, loaded models, and request paths. Each GPU's VRAM is plotted separately. Token rates use the usage reported when requests complete. The charts begin sampling when Activity opens and show gaps across missing observations. **Requests** contains the request list and retained history. Set the Activity refresh interval and first-class rating threshold in Settings. Mango queries the network while Activity is visible or when a client requests these statistics.
 
+In **Activity → Request paths**, each request shows the authorizing key's display name. The same name keeps its color across updates, nodes and both layouts until you reload the page. A gray **Key unavailable** label means the serving node reported no name. For token totals by key, see **Requests → Usage and coverage**.
+
 Use these Mango endpoints on the local listener or an enrolled node's Tailscale listener. Authenticate with a Mango inference key. The local dashboard can also use its existing session.
 
 | Request | Result |

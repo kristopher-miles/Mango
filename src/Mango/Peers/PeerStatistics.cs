@@ -7,7 +7,7 @@ using Mango.Scheduling;
 namespace Mango.Peers;
 
 internal sealed record ActivityRequest(Guid Id, Guid Origin, string Model, string State, DateTimeOffset At,
-    int? PromptTokens, int? OutputTokens);
+    int? PromptTokens, int? OutputTokens, string? KeyName = null);
 
 internal sealed record NodeActivity(Guid Id, string Name, LocalRole Role, bool Accepting, DateTimeOffset ObservedAt,
     int ClientsLast10Minutes, string[] ModelsLast10Minutes, bool HistoryTruncated, DateTimeOffset? LastServedAt,
@@ -31,7 +31,7 @@ internal sealed partial class PeerNetwork
     private ActivityCounters activityCounters = new(Guid.NewGuid());
 
     private sealed record NetworkService(Guid Request, Guid Origin, string Model, DateTimeOffset At,
-        Guid? Key, string? Source, int? PromptTokens, int? OutputTokens, double? GenerationRate);
+        Guid? Key, string? KeyName, string? Source, int? PromptTokens, int? OutputTokens, double? GenerationRate);
     private readonly record struct ActivityCounters(Guid Epoch, long Completed = 0, long Prompt = 0, long Output = 0,
         long PromptUnreported = 0, long OutputUnreported = 0);
 
@@ -58,7 +58,7 @@ internal sealed partial class PeerNetwork
             OutputUnreported = activityCounters.OutputUnreported + (output is null && generatesText ? 1 : 0)
         };
         networkServices.Enqueue(new(ticket.Request, origin, ActivityModelName(model, payload.Alias), now, access.KeyId,
-            ticket.Source?.Address, prompt, output, result.Timing?.TokensPerSecond ?? payload.Usage.TokensPerSecond));
+            access.KeyName, ticket.Source?.Address, prompt, output, result.Timing?.TokensPerSecond ?? payload.Usage.TokensPerSecond));
     }
 
     internal double SampleLocalSlotUsage() => serving.SamplePeakSlotUsage();
@@ -108,7 +108,7 @@ internal sealed partial class PeerNetwork
         }
         var history = memory.Concat(retained.Select(entry => new NetworkService(entry.Request ?? entry.Id,
                 entry.Ingress ?? Guid.Empty, ActivityModelName(localModels.GetValueOrDefault(entry.Deployment ?? ""), entry.Alias),
-                entry.CompletedAt ?? entry.At, entry.Key, entry.Source?.Address, entry.PromptTokens, entry.OutputTokens, entry.TokensPerSecond)))
+                entry.CompletedAt ?? entry.At, entry.Key, entry.KeyName, entry.Source?.Address, entry.PromptTokens, entry.OutputTokens, entry.TokensPerSecond)))
             .DistinctBy(item => item.Request).OrderByDescending(item => item.At).ToArray();
         var recent = history.Where(item => item.At > cutoff).ToArray();
         var measured = recent.FirstOrDefault(item => item.GenerationRate > 0);
@@ -127,9 +127,9 @@ internal sealed partial class PeerNetwork
         var flows = detail ? currentWork.Select(item => new ActivityRequest(item.Request, item.Origin,
                 ActivityModelName(localModels.GetValueOrDefault(item.Deployment), item.Alias),
                 item.Loading ? "loading" : item.State == AttemptState.Running ? "running" : "waiting", item.Arrived,
-                item.Usage.PromptTokens, item.Usage.OutputTokens))
+                item.Usage.PromptTokens, item.Usage.OutputTokens, item.KeyName))
             .Concat(recent.Take(24).Select(item => new ActivityRequest(item.Request, item.Origin, item.Model,
-                "completed", item.At, item.PromptTokens, item.OutputTokens))).Take(128).ToArray() : [];
+                "completed", item.At, item.PromptTokens, item.OutputTokens, item.KeyName))).Take(128).ToArray() : [];
         return new(local?.Id ?? Guid.Empty, local?.Name ?? Environment.MachineName, role, accepting, now, clients,
             recentModels.Take(ProviderLimits.MaxModels).ToArray(),
             truncated || archiveTruncated || recentModels.Length > ProviderLimits.MaxModels, history.FirstOrDefault()?.At, highest,

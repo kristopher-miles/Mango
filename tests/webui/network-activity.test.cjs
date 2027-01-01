@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { activityPoll } = require("../../src/Mango/wwwroot/network-activity.js");
+const { activityPoll, requestColors } = require("../../src/Mango/wwwroot/network-activity.js");
 const { NetworkHistory, points } = require("../../src/Mango/wwwroot/network-history.js");
 const time = seconds => new Date(1700000000000 + seconds * 1000).toISOString();
 function report(t, fields = {}) {
@@ -10,6 +10,16 @@ function report(t, fields = {}) {
 }
 const add = (h,t,nodes,missing=[]) => h.add({ observedAt: time(t), nodes, missing }, 5);
 const values = (h,id,key,device) => points(h.frames,id,key,device).map(p=>p.value);
+
+test("key colors follow names through refreshes, reordering and palette overflow", () => {
+  const color = requestColors();
+  assert.equal(color(undefined), null);
+  const names = Array.from({ length: 40 }, (_, i) => "Client " + i);
+  const initial = names.map(color);
+  assert.equal(new Set(initial).size, names.length);
+  assert.deepEqual(names.toReversed().map(color), initial.toReversed());
+  assert.equal(requestColors()("Another first client"), initial[0]);
+});
 
 test("gauges use actual, distinct samples; fleet subtotals break when coverage changes", () => {
   const h=new NetworkHistory(), leech={ id:"b", role:"leech", running:0, waiting:1, servingSlots:12, availableSlots:12 };

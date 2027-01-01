@@ -27,7 +27,22 @@
       } else if (!flight && timer == null) void update();
     };
   }
-  if (typeof module !== "undefined" && module.exports) { module.exports = { activityPoll }; return; }
+  function requestColors() {
+    const palette = ["#3984e6", "#e78b22", "#18aa87", "#a472df", "#e45880", "#18a5c9",
+      "#99aa27", "#df6241", "#6871db", "#c757ae", "#3bab52", "#c59a20"];
+    const colors = new Map();
+    return name => {
+      if (!name) return null;
+      if (!colors.has(name)) {
+        const index = colors.size;
+        // Step by the golden angle once the standard palette is exhausted.
+        colors.set(name, palette[index] ?? `hsl(${index * 137.508 % 360} 65% 52%)`);
+      }
+      return colors.get(name);
+    };
+  }
+  if (typeof module !== "undefined" && module.exports) { module.exports = { activityPoll, requestColors }; return; }
+  const keyColor = requestColors();
   const { NetworkHistory, points, finite } = MangoNetworkHistory;
   const history = new NetworkHistory();
   const ui = id => document.getElementById("activity-" + id);
@@ -229,6 +244,20 @@
     return nodes.flatMap(node=>(node.requests||[]).map(request=>({node,request,origin:names.get(request.origin) || "Unknown ingress"})))
       .sort((a,b)=>Number(a.request.state==="completed")-Number(b.request.state==="completed") || Date.parse(b.request.at)-Date.parse(a.request.at));
   }
+  function pathLabel(tag, text, className) {
+    const label = element(tag, text, className);
+    label.title = text;
+    return label;
+  }
+  function requestSummary(keyName, model, row) {
+    const summary = element("div", null, "monitor-request");
+    const color = keyColor(keyName);
+    if (color) (row || summary).style.setProperty("--key-color", color);
+    const key = pathLabel("strong", keyName || "Key unavailable", "monitor-request-key");
+    if (keyName) key.title = "Key: " + keyName;
+    summary.append(key, pathLabel("span", model, "monitor-route-model"));
+    return summary;
+  }
   function renderPaths(nodes,scope,rows) {
     const relevant=rows.filter(r=>!scope || r.node.id===scope || r.request.origin===scope);
     const paths=ui("paths"), models=ui("models");
@@ -238,9 +267,9 @@
     setText(ui("path-count"),active+" active · "+relevant.length+" reported");
     paths.replaceChildren(...relevant.slice(0,32).map(({node,request,origin})=>{
       const row=element("div",null,"monitor-route"), route=element("div",null,"monitor-route-name");
-      route.append(element("strong",origin),element("span","→","monitor-direction"),element("strong",node.name||node.id));
+      route.append(pathLabel("span",origin),element("span","→","monitor-direction"),pathLabel("span",node.name||node.id));
       const state=element("small",request.state||"unknown","monitor-state"); state.dataset.state=request.state;
-      row.append(route,state,element("span",request.model||"Unknown model","monitor-route-model"));
+      row.append(requestSummary(request.keyName,request.model||"Unknown model",row),state,route);
       if(Number.isFinite(Date.parse(request.at)))row.append(element("time",fullTime.format(new Date(request.at))));
       return row;
     }));
@@ -278,7 +307,12 @@
       charts.forEach((def,i)=>chart(tile,def,node.id,{small:true,max:scales[i]}));
       tile.append(element("p","Models · "+(node.loadedModels?.join(" · ") || (node.loadedModels ? "None loaded" : "Unreported")),"monitor-tile-detail"));
       const inbound=rows.find(r=>r.node.id===node.id);
-      if(inbound)tile.append(element("p",inbound.origin+" → "+(inbound.request.model||"Unknown model")+" · "+inbound.request.state,"monitor-tile-detail"));
+      if(inbound){
+        const {origin,request}=inbound;
+        const summary=requestSummary(request.keyName,origin+" → "+(request.model||"Unknown model"));
+        summary.append(element("small",request.state,"monitor-state"));
+        tile.append(summary);
+      }
       if(node.pauseReason)tile.append(element("p",node.pauseReason,"monitor-note"));
       tile.scrollTop=scrolls.get(node.id)||0;
       if(prevFocus===node.id)tile.focus({preventScroll:true});
