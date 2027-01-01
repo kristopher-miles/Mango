@@ -27,7 +27,7 @@ internal sealed record CatalogView(EndpointStatus[] Endpoints, Deployment[] Mode
 {
     // Compute once per inventory publication. Busy slots still belong in the denominator.
     internal int ServingSlots { get; } = Models.Where(model => model.Eligible)
-        .Sum(model => Math.Clamp(model.Instance?.Slots ?? 1, 1, 128));
+        .Sum(model => model.SlotCapacity);
 }
 internal sealed record ProviderLifecycle(string DeploymentId, bool Loading, TimeSpan Elapsed);
 internal sealed record ReleasedEndpoint(Guid Id, int? StoppedProcess);
@@ -138,7 +138,8 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
             var snapshot = Volatile.Read(ref view);
             return activeModels.IsEmpty ? snapshot : snapshot with
             {
-                Models = snapshot.Models.Select(model => activeModels.ContainsKey(model.Id) ? model with { Busy = true } : model).ToArray()
+                Models = snapshot.Models.Select(model => activeModels.TryGetValue(model.Id, out var work)
+                    ? model with { ActiveRequests = work.Count } : model).ToArray()
             };
         }
     }
@@ -352,9 +353,9 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
             .Prepend(current).Where(CanRefreshOccupancy).ToArray();
     }
 
-    private bool CanRefreshOccupancy(Deployment model) => !model.Busy &&
-        model.Model.Instances.Any(instance => instance.Busy) && !WorkInProgress(model.EndpointId) &&
-        !uncertainModels.Values.Contains(model.EndpointId);
+    private bool CanRefreshOccupancy(Deployment model) => !uncertainModels.Values.Contains(model.EndpointId) &&
+        (model.Model.Instances.Any(instance => instance.ActiveRequests is > 0 && instance.AtCapacity) ||
+         !model.Busy && model.Model.Instances.Any(instance => instance.Busy) && !WorkInProgress(model.EndpointId));
 
     // Call under the operation gate. Native busy is an observation, not a permanent
     // reservation: re-observe the actual blocker without discarding ownership fences.
@@ -978,6 +979,10 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         if (DifferentLocalMode(a.Model, b.Model) || a.Endpoint.ExclusiveHost || b.Endpoint.ExclusiveHost)
             return true;
         if (a.Model.Id == b.Model.Id) return true;
+        if (a.Endpoint.Id == b.Endpoint.Id && a.Model.Model.ResidencyLane is { } lane &&
+            b.Model.Model.ResidencyLane is { } otherLane && lane != otherLane &&
+            UsesProviderLanes(View, a.Model) && UsesProviderLanes(View, b.Model))
+            return false;
         if (a.Model.Instance is null && WouldDisplace(a) || b.Model.Instance is null && WouldDisplace(b))
             return true;
         return a.Endpoint.Id == b.Endpoint.Id && !a.Model.Yolo && !b.Model.Yolo &&
@@ -1042,13 +1047,12 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
             if ((model.Instance is null || otherModeBusy) && !uncertainModels.IsEmpty)
                 foreach (var endpointId in uncertainModels.Values.Distinct())
                     SignalRefresh(endpointId);
-            if (model.Instance?.Busy == true || otherModeBusy) SignalRefresh(model.EndpointId);
+            if (model.Instance?.AtCapacity == true || otherModeBusy) SignalRefresh(model.EndpointId);
             if (NeedsModeSwitch(snapshot, model) || otherModeBusy)
                 return new(AdmissionStatus.Wait, ModeSwitchWait);
             if (ExclusiveBlocker(snapshot, placement.Endpoint) is { } blocker)
                 return new(AdmissionStatus.Wait, blocker);
-            if (HasUnsettled(id) || !model.Eligible || model.Instance is { Busy: true } ||
-                resources is null && activeModels.GetValueOrDefault(id).Count >= (model.Instance?.Slots ?? 1))
+            if (HasUnsettled(id) || !model.Eligible || model.AtCapacity)
                 return new(AdmissionStatus.Wait, "The deployment is loading or busy.");
             ResourceReservation? reservation = null;
             if (resources is not null)
@@ -1628,7 +1632,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
                 if (model.PreparedConfiguration is { } prepared)
                     configuration = ProviderIdentity.Hash(configuration, prepared);
                 var old = previous.Models.FirstOrDefault(item => item.Id == model.Id);
-                var instance = model.Instances.FirstOrDefault(item => !item.Busy) ?? model.Instances.FirstOrDefault();
+                var instance = model.Instances.FirstOrDefault(item => !item.AtCapacity) ?? model.Instances.FirstOrDefault();
                 var epoch = !online || instance is null || uncertainModels.ContainsKey(model.Id) ? null :
                     old?.Instance is { } prior && old.PlacementEpoch is { } existing && old.Configuration == configuration &&
                     old.Options.Revision == options.Revision && old.Version == inventory?.Version && prior.Fingerprint == instance.Fingerprint &&
@@ -1643,7 +1647,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         var next = new CatalogView(endpoints.ToArray(), models.ToArray(), value.Selected, store.RecoveryWarning);
         if (!startupWork.IsEmpty)
             next = next with { Models = next.Models.Select(model => !model.Busy && StartupBlocker(model, next, load: false) is not null
-                ? model with { Busy = true, PlacementEpoch = null } : model).ToArray() };
+                ? model with { AdmissionBlocked = true, PlacementEpoch = null } : model).ToArray() };
         Volatile.Write(ref view, next);
         Changed?.Invoke();
     }

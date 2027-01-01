@@ -51,6 +51,10 @@ internal sealed record ProviderInstance(string Id, int? Context, int? Slots, str
 {
     public string ResourceFingerprint => ConfigurationFingerprint ?? Fingerprint;
     internal bool ConfirmedIdle { get; init; }
+    internal int? ActiveRequests { get; init; }
+    internal int SlotCapacity => Slots is >= 1 and <= ProviderLimits.MaxSlots ? Slots.Value : 1;
+    internal int OccupiedSlots => ActiveRequests is > 0 ? Math.Min(ActiveRequests.Value, SlotCapacity) : Busy ? SlotCapacity : 0;
+    internal bool AtCapacity => OccupiedSlots == SlotCapacity;
 }
 
 internal sealed record ProviderModel(string Id, string NativeId, string ManagementId, string DisplayName,
@@ -73,15 +77,21 @@ internal sealed record ProviderModel(string Id, string NativeId, string Manageme
 internal sealed record ProviderInventory(string? Version, ProviderModel[] Models, bool CanLoad, bool CanUnload,
     bool CanStop, int? OwnedProcessId = null, int? MaxLoadedModels = null, bool LoadsSettled = false);
 
-internal sealed record Deployment(Guid EndpointId, ProviderModel Model, ModelOptions Options, bool Online, bool Busy,
+internal sealed record Deployment(Guid EndpointId, ProviderModel Model, ModelOptions Options, bool Online, [property: JsonIgnore] bool AdmissionBlocked,
     string? Version, string? Configuration = null, string? PlacementEpoch = null, int? ObservedContext = null)
 {
     public string Id => Model.Id;
     // Local operator policy, bound to this host's stable deployment identity, never an alias.
     public bool Yolo => Options.Yolo;
     public string? Alias => Options.Alias;
-    public ProviderInstance? Instance => Model.Instances.FirstOrDefault(instance => !instance.Busy)
+    public ProviderInstance? Instance => Model.Instances.FirstOrDefault(instance => !instance.AtCapacity)
         ?? Model.Instances.FirstOrDefault();
+    internal int ActiveRequests { get; init; }
+    public bool Busy => AdmissionBlocked || ActiveRequests > 0;
+    internal int SlotCapacity => Instance?.SlotCapacity ?? 1;
+    internal bool AtCapacity => AdmissionBlocked || ActiveRequests >= SlotCapacity || Instance?.AtCapacity == true;
+    internal int AvailableSlots => Eligible && !AdmissionBlocked && Instance is { } instance
+        ? Math.Max(0, instance.SlotCapacity - Math.Max(ActiveRequests, instance.OccupiedSlots)) : 0;
     public string[] ProviderIdentifiers => new[] { Model.NativeId, Instance?.Id }
         .OfType<string>().Where(ProviderIdentity.PublicIdentifier).Distinct(StringComparer.Ordinal).ToArray();
     public bool AcceptsIdentifier(string identifier) => ProviderIdentifiers.Contains(identifier, StringComparer.Ordinal) ||
@@ -99,13 +109,14 @@ internal sealed record Deployment(Guid EndpointId, ProviderModel Model, ModelOpt
         : Options.ServingDisabled || Model.Origin == ModelOrigin.LmLink;
     public bool Eligible => !ServingDisabled && Model.ServingUnavailable is null && Online && Model.Installed && !Model.AmbiguousInstance &&
         Instance is not null && Model.Operations.Length != 0;
-    public bool Available => Eligible && !Busy && Instance is { Busy: false };
+    public bool Available => AvailableSlots > 0;
 }
 
 internal static class ProviderLimits
 {
     public const int MaxEndpoints = 32;
     public const int MaxModels = 256;
+    public const int MaxSlots = 128;
     public const int MaxTokenLength = 4096;
     public const int MaxContext = 4 * 1024 * 1024;
     public const int MaxEmbeddingDimensions = 65536;

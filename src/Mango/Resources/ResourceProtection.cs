@@ -185,7 +185,8 @@ internal sealed partial class ResourceProtection : IDisposable
             }
             if (BenchmarkOccupiesSlot)
                 return State("busy", "The local benchmark is occupying capacity.");
-            if (model.Busy || model.Instance?.Busy == true || reservations.Any(item => item.Deployment == model.Id && !item.Settled))
+            if (model.AtCapacity || reservations.Any(item => item.Deployment == model.Id && !item.Settled &&
+                    (endpoint.ExclusiveHost || item.Work != ResourceWork.Execute || !item.Running || item.Stop.IsCancellationRequested)))
                 return State("busy", "This deployment has active or settling work.");
             return model.Instance is null ? State("readyToLoad", "Ready for automatic loading when a matching request arrives.")
                 : State("ready", "Ready for matching requests.");
@@ -218,7 +219,7 @@ internal sealed partial class ResourceProtection : IDisposable
                     other.Yolo != model.Yolo || endpoint.ExclusiveHost)
                     return new(AdmissionStatus.Wait, "Waiting for active or settling provider work.", null);
             }
-            if (work == ResourceWork.Execute && pending.Count(item => item.Deployment == model.Id) >= (model.Instance?.Slots ?? 1))
+            if (work == ResourceWork.Execute && pending.Count(item => item.Deployment == model.Id) >= model.SlotCapacity)
                 return new(AdmissionStatus.Wait, "Waiting for active or settling provider work.", null);
 
             var cost = MemoryCost.Empty;

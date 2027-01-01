@@ -143,6 +143,10 @@ Synthetic providers must verify that first profiling and ordinary loads record a
 
 A generic provider HTTP 409 with `Mango-Inference-Admission: rejected` confirms rejection before inference admission. A plain 409 must not authorize same-node admission recovery. Refresh authoritative inventory after settlement, try an eligible alternate before waiting, and retain the original attempt and deadline when retrying locally. Synthetic coverage must retire an instance between confirmation and admission, return 409, reload and verify exactly one accepted execution. A connection lost after submission, uncertain ownership or started client output must never use this recovery. Keep normal activity monitoring and active-model unload fences.
 
+## Generic parallel inference
+
+From one Mango ingress and one inference key, submit eight chat streams to the same unloaded Generic deployment. Verify a single load, eight accepted executions targeting the same instance, concurrent SSE responses, and a ninth request waiting for a slot. Refresh inventory while only some slots are occupied and verify new requests still start. Missing slot metadata defaults to one. Test that a different GPU lane can serve while the first is full, that cancellation cannot authorize an unload while sibling streams run, and that a same-lane switch waits for the original instance to settle. Apply the existing queue deadline and attempt ownership rules to every request.
+
 ## Interrupted Generic load recovery
 
 Cancel a submitted load during a model switch. Verify that inventory cannot overtake the load call and that a single empty response, rapid repeated checks, absent or malformed proof, failed inspection and late busy or unknown occupancy keep conflicting loads blocked. With simulated time, verify that demand on another endpoint wakes the blocking provider. Two fresh empty snapshots with explicit settlement a refresh interval apart must clear the catalog and resource holds and allow the next model to load exactly once without restarting Mango.

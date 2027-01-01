@@ -746,7 +746,7 @@ internal sealed partial class PeerNetwork
         {
             if (protection?.IsAvailable(model, endpoint, operation) != true) return null;
             var timing = protection.RouteTiming(model, operation);
-            var slots = Math.Clamp(model.Instance?.Slots ?? 1, 1, 128);
+            var slots = endpoint.ExclusiveHost ? 1 : model.SlotCapacity;
             // Older ingresses compare this wire field against the requested workload.
             var limit = new Workload(operation, operation is InferenceOperation.Chat or InferenceOperation.Embeddings or
                 InferenceOperation.SystemOne ? model.Context ?? ProviderLimits.MaxContext : ProviderLimits.MaxRequestBytes);
@@ -761,7 +761,7 @@ internal sealed partial class PeerNetwork
             protection is null ? null : workloads, EffectiveAlias: model.Alias, Readiness: protection?.Readiness(model, endpoint,
                 exclusiveBlocker: ProviderCatalog.ExclusiveBlocker(view, endpoint), modeSwitch: modeSwitch),
             Origin: model.Model.Origin, SourceDevice: SafeDetail(model.Model.SourceDevice, 100),
-            ProviderIdentifiers: model.ProviderIdentifiers, Yolo: model.Yolo, Busy: model.Busy || model.Instance?.Busy == true,
+            ProviderIdentifiers: model.ProviderIdentifiers, Yolo: model.Yolo, Busy: model.AtCapacity,
             DiscoveryInputs: model.Instance is null ? model.Model.DiscoveryInputs : null, ReasoningEfforts: model.Model.ReasoningEfforts);
     }
 
@@ -801,7 +801,7 @@ internal sealed partial class PeerNetwork
             var residentBusy = busy && !model.Loaded && model.Endpoint is { } endpoint &&
                 catalog.Any(other => other.Node == item.Node && other.Model.Endpoint == endpoint && other.Model.Loaded);
             choices.Add(new(item.Node, model.Id, model.PlacementEpoch, model.Loaded,
-                shape.Items == 1 ? timing?.Slots ?? 1 : 1, timing?.PromptMilliseconds, timing?.GenerationTokensPerSecond,
+                timing?.Slots ?? model.Slots ?? 1, timing?.PromptMilliseconds, timing?.GenerationTokensPerSecond,
                 item.ServingEpoch, shape.FitsEstimatedContext(contextBound, model.MediaTokensPerItem), contextBound,
                 busy, residentBusy, busyNodes.Contains(item.Node),
                 shape.OutputExceedsContext(model.ContextSource, model.Context), HasProviderIdentifier(model, shape.Alias)));

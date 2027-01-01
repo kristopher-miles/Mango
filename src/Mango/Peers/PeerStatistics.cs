@@ -123,7 +123,7 @@ internal sealed partial class PeerNetwork
         var resources = protection?.ActivitySample();
         var vram = resources?.Vram ?? [];
         var slots = accepting ? eligible.Where(model => model.Instance is not null).Sum(model => Math.Clamp(model.Instance?.Slots ?? 1, 1, 128)) : 0;
-        var availableSlots = accepting ? eligible.Where(model => model.Available).Sum(model => Math.Clamp(model.Instance?.Slots ?? 1, 1, 128)) : 0;
+        var availableSlots = accepting ? eligible.Sum(model => model.AvailableSlots) : 0;
         var flows = detail ? currentWork.Select(item => new ActivityRequest(item.Request, item.Origin,
                 ActivityModelName(localModels.GetValueOrDefault(item.Deployment), item.Alias),
                 item.Loading ? "loading" : item.State == AttemptState.Running ? "running" : "waiting", item.Arrived,

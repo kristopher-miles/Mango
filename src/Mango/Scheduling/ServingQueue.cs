@@ -121,15 +121,15 @@ internal sealed class ServingQueue : IAsyncDisposable
     {
         lock (sync)
         {
-            var slots = placement.Endpoint.ExclusiveHost ? 1 : placement.Model.Instance?.Slots ?? 1;
+            var slots = placement.Endpoint.ExclusiveHost ? 1 : placement.Model.SlotCapacity;
             foreach (var entry in entries.Values)
             {
                 if (entry.Work is not { } work) continue;
                 if (work.Ticket.Deployment == placement.Model.Id)
                 {
-                    // Running work consumes one slot. A waiter already in line may
-                    // hold a reservation and must not be bypassed by a new arrival.
-                    if (entry.State.State != AttemptState.Running || --slots <= 0)
+                    // Count earlier waiters against capacity. The pump still
+                    // admits requests in priority order.
+                    if (--slots <= 0)
                         return true;
                 }
                 else if (entry.Placement is { } pending && providers.Conflicts(placement, pending))
@@ -189,7 +189,7 @@ internal sealed class ServingQueue : IAsyncDisposable
             if (stop.IsCancellationRequested || cancellation.IsCancellationRequested)
                 return Task.FromResult(Cancelled(work));
             if (work.Ticket.TryOtherHost && work.Ticket.PreferUntil is null && providers.Placement(work.Payload.Shape, work.Ticket.Deployment) is { } target &&
-                (target.Model.Busy || target.Model.Instance?.Busy == true || HasConflictingWork(target) || providers.WouldDisplace(target) || providers.Resources?.ForcedBenchmarkHoldsServing == true))
+                (target.Model.AtCapacity || HasConflictingWork(target) || providers.WouldDisplace(target) || providers.Resources?.ForcedBenchmarkHoldsServing == true))
                 return Task.FromResult(new AttemptReply(AttemptState.Rejected, 409, "The host gained conflicting work before admission.", Deferred: true));
             if (entries.Count >= MaxAttempts || waiting >= MaxWaiting || waitingBytes + work.Payload.Bytes > MaxWaitingBytes)
                 return Task.FromResult(Rejected("The serving queue reached its local capacity."));

@@ -47,15 +47,19 @@ internal sealed class LmStudioAdapter(HttpClient http, ProviderEndpoint endpoint
                 {
                     var config = instance.Get("config");
                     var id = instance.Text("id")!;
+                    var slots = config.Number("parallel");
+                    var active = Generic ? ActiveRequests(instance) : null;
                     var configuration = ProviderIdentity.Hash(Endpoint.Id.ToString("N"), key, version, variant,
                         row.Long("size_bytes")?.ToString(), config.ValueKind == JsonValueKind.Undefined ? null : config.GetRawText());
-                    return new ProviderInstance(id, config.Number("context_length") ?? (Generic ? config.Number("context_size") : null), config.Number("parallel"),
+                    return new ProviderInstance(id, config.Number("context_length") ?? (Generic ? config.Number("context_size") : null),
+                        slots is >= 1 and <= ProviderLimits.MaxSlots ? slots : null,
                         ProviderIdentity.Hash(Endpoint.Id.ToString("N"), key, id, version, variant,
                             config.ValueKind == JsonValueKind.Undefined ? null : config.GetRawText()),
-                        Busy: Generic && instance.IsTrue("busy"),
+                        Busy: Generic && (instance.IsTrue("busy") || active > 0),
                         ConfigurationFingerprint: configuration)
                     {
-                        ConfirmedIdle = Generic && instance.Get("busy").ValueKind == JsonValueKind.False
+                        ActiveRequests = active,
+                        ConfirmedIdle = Generic && IsExplicitlyIdle(instance)
                     };
                 }).ToArray();
             var (outputs, operations) = type switch
@@ -220,10 +224,17 @@ internal sealed class LmStudioAdapter(HttpClient http, ProviderEndpoint endpoint
         var result = await ReadInventoryAsync(cancellation);
         var instances = result.Get("models").Items().SingleOrDefault(row => row.Text("key") == model.NativeId)
             .Get("loaded_instances").Items().ToArray();
-        if (instances.Any(instance => instance.IsTrue("busy")))
+        if (instances.Any(instance => instance.IsTrue("busy") || ActiveRequests(instance) > 0))
             return false;
-        return instances.All(instance => instance.Get("busy").ValueKind == JsonValueKind.False) ? true : null;
+        return instances.All(IsExplicitlyIdle) ? true : null;
     }
+
+    private static bool IsExplicitlyIdle(JsonElement instance) =>
+        instance.Get("busy").ValueKind == JsonValueKind.False && ActiveRequests(instance) is null or 0;
+
+    private static int? ActiveRequests(JsonElement instance) =>
+        instance.Get("active_requests") is { ValueKind: JsonValueKind.Number } count &&
+        count.TryGetInt32(out var value) && value is >= 0 and <= ProviderLimits.MaxSlots ? value : null;
 
     private async Task<JsonElement> ReadInventoryAsync(CancellationToken cancellation)
     {
@@ -263,6 +274,9 @@ internal sealed class LmStudioAdapter(HttpClient http, ProviderEndpoint endpoint
                 if (string.IsNullOrWhiteSpace(id) || !ids.Add(id) ||
                     instance.Get("busy").ValueKind is not (JsonValueKind.Undefined or JsonValueKind.True or JsonValueKind.False))
                     throw new ProviderFailure(502, "Generic inventory requires unique loaded instance IDs and boolean busy flags when supplied.");
+                if (instance.Get("active_requests").ValueKind != JsonValueKind.Undefined &&
+                    ActiveRequests(instance) is null)
+                    throw new ProviderFailure(502, "Generic active_requests must be an integer from 0 to 128 when supplied.");
             }
         }
         return result;

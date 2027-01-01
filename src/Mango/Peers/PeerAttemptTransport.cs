@@ -137,12 +137,11 @@ internal sealed partial class PeerNetwork
         }
         var benchmark = providers.Resources?.BenchmarkOccupiesSlot == true;
         var conflict = serving.HasConflictingWork(placement);
-        var busy = benchmark || conflict || placement.Model.Busy || placement.Model.Instance?.Busy == true;
+        var busy = benchmark || conflict || placement.Model.AtCapacity;
         var displaces = providers.WouldDisplace(placement);
         var reason = benchmark ? "A local benchmark occupies serving capacity."
             : conflict ? "An admitted request reserves conflicting provider resources."
-            : placement.Model.Busy ? "This deployment has ongoing or unsettled work."
-            : placement.Model.Instance?.Busy == true ? "The provider reported the target instance busy."
+            : placement.Model.AtCapacity ? "This deployment has no free inference slots or has unsettled work."
             : displaces ? "The load requires releasing a resident deployment." : null;
         return new(true, busy, displaces, serving.Counts.Running > 0 || providers.View.Models.Any(model => model.Busy || model.Instance?.Busy == true),
             shape.OutputExceedsContext(placement.Model.ContextSource, placement.Model.Context), placement.Model.Instance is not null,
