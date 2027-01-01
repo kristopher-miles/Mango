@@ -31,6 +31,12 @@ internal sealed class BasaltAdapter(HttpClient http, ProviderEndpoint endpoint, 
         lock (processGate) return job?.Processes() ?? [];
     }
 
+    internal int[]? ObservedProcessIds()
+    {
+        try { return ProcessIds(); }
+        catch (Exception error) when (error is Win32Exception or ObjectDisposedException) { return null; }
+    }
+
     public override int? OwnedProcessId => ProcessIds().FirstOrDefault() is > 0 and var pid ? pid : null;
 
     private Setup ReadSetup()

@@ -94,7 +94,9 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
             var snapshot = View;
             return snapshot with { Endpoints = snapshot.Endpoints.Select(endpoint => endpoint.ExclusiveHost
                 ? endpoint with { ExactProcessIds = (adapters.GetValueOrDefault(endpoint.Id) as StrataAdapter)?.ObservedProcessIds() }
-                : endpoint).ToArray() };
+                : endpoint.Profile == ProviderProfile.Basalt && endpoint.Mode == ProviderMode.Managed
+                    ? endpoint with { ExactProcessIds = (adapters.GetValueOrDefault(endpoint.Id) as BasaltAdapter)?.ObservedProcessIds() }
+                    : endpoint).ToArray() };
         }
     }
 

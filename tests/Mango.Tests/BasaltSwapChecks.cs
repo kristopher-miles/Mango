@@ -25,7 +25,8 @@ internal static class BasaltSwapChecks
         builder.Logging.ClearProviders();
         builder.WebHost.UseUrls("http://127.0.0.1:" + Arg("--port"));
         await using var app = builder.Build();
-        app.MapGet("/health", () => new { service = "basalt", model = alias, loaded = true, max_context = 8192 });
+        app.MapGet("/health", () => new { service = "basalt", model = alias,
+            loaded = !File.Exists(config + ".hold-ready"), max_context = 8192 });
         app.MapGet("/status", () => new { busy = false, queued = 0 });
         app.MapPost("/v1/chat/completions", (HttpContext context) => context.Request.Headers.Authorization == authorization
             ? Results.Json(new { id = "basalt-port-fallback" }) : Results.Unauthorized());
@@ -47,15 +48,18 @@ internal static class BasaltSwapChecks
         var executable = Path.Combine(AppContext.BaseDirectory, "basalt.exe");
         File.Copy(Path.Combine(AppContext.BaseDirectory, "Mango.Tests.exe"), executable, true);
         var settings = new SnapshotFile<LocalSettings>(Path.Combine(directory, "local-settings.json"), LocalSettings.Validate);
-        await settings.LoadAsync(new LocalSettings { Role = LocalRole.Contributor, BenchmarkPolicy = BenchmarkPolicy.Never });
+        await settings.LoadAsync(new LocalSettings { Role = LocalRole.Contributor, BenchmarkPolicy = BenchmarkPolicy.Never,
+            CooldownSeconds = 4 });
+        var clock = new Clock();
+        using var windows = new WindowsObservation();
         const long ram = 64L * 1024 * 1024 * 1024;
         using var resources = new ResourceProtection(directory, settings,
-            (_, at) => new(at, ram, ram, 0, 0, [], "Swap fixture", [], true, null));
+            (_, at) => new(at, ram, ram, 0, 0, [], "Swap fixture", [], true, null), clock: clock);
         await resources.InitializeAsync();
         await using var catalog = new ProviderCatalog(directory, resources);
         await catalog.InitializeAsync();
         var configs = new List<string>();
-        foreach (var alias in new[] { "swap-a", "swap-b" })
+        foreach (var alias in new[] { "swap-a", "swap-b", "swap-c" })
         {
             var config = Path.Combine(directory, alias + ".json");
             configs.Add(config);
@@ -75,6 +79,25 @@ internal static class BasaltSwapChecks
         }
         var first = catalog.View.Models.Single(m => m.Model.NativeId == "swap-a");
         var second = catalog.View.Models.Single(m => m.Model.NativeId == "swap-b");
+        CheckWorkers(0);
+        var cold = catalog.ResourceView;
+        var endpoint = cold.Endpoints[0];
+        Check(!windows.Sample(cold with { Endpoints = [endpoint with { ExactProcessIds = null,
+                OwnedProcessId = Environment.ProcessId }] }, clock.GetUtcNow()).WorkerAttribution,
+            "unknown Basalt job observation never falls back to a stale root or configured listener");
+        Check(!windows.Sample(cold with { Endpoints = [endpoint with { ExactProcessIds = [int.MaxValue] }] },
+                clock.GetUtcNow()).WorkerAttribution, "unreadable exact Basalt worker remains unattributed");
+        Check(windows.Sample(cold with { Endpoints = [endpoint with { Online = false,
+                OwnedProcessId = null, ExactProcessIds = [Environment.ProcessId] }] }, clock.GetUtcNow())
+                .Workers[endpoint.Id].Processes.SequenceEqual([Environment.ProcessId]),
+            "fresh job workers are attributed even while inventory reports the Basalt endpoint offline");
+        Check(!windows.Sample(cold with { Endpoints = [endpoint with { Profile = ProviderProfile.Generic }] },
+                clock.GetUtcNow()).WorkerAttribution, "other managed adapters still require a worker or listener");
+        Check(windows.Sample(cold with { Endpoints = [endpoint with { Profile = ProviderProfile.Strata,
+                HostReserved = true }] }, clock.GetUtcNow()).WorkerAttribution &&
+            !windows.Sample(cold with { Endpoints = [endpoint with { Profile = ProviderProfile.Strata,
+                HostReserved = true, ExactProcessIds = null }] }, clock.GetUtcNow()).WorkerAttribution,
+            "exclusive Strata retains known-empty and unknown job semantics");
         var failStart = configs[0] + ".fail-start";
         await File.WriteAllTextAsync(failStart, "", ct);
         try
@@ -87,12 +110,31 @@ internal static class BasaltSwapChecks
         var firstEndpoint = catalog.View.Endpoints.Single(e => e.Id == first.EndpointId);
         Check(firstEndpoint.OwnedProcessId is null && !catalog.HasUnsettled(first.Id),
             "confirmed Basalt startup exit leaves the deployment eligible to retry");
+        CheckWorkers(0);
 
         // Keep another listener on the preferred port through startup and the first model swap.
         using var occupied = new TcpListener(IPAddress.Loopback, new Uri(firstEndpoint.Address).Port)
             { ExclusiveAddressUse = true };
         occupied.Start();
-        await catalog.ManageAsync(first.Id, true, ct);
+        var holdReady = configs[0] + ".hold-ready";
+        await File.WriteAllTextAsync(holdReady, "", ct);
+        var loading = catalog.ManageAsync(first.Id, true, ct);
+        try
+        {
+            using var startupDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            startupDeadline.CancelAfter(TimeSpan.FromSeconds(5));
+            while (!File.Exists(configs[0] + ".started")) await Task.Delay(10, startupDeadline.Token);
+            CheckSettling(CheckWorkers(1));
+            Check(!loading.IsCompleted, "job ownership is observable before Basalt readiness");
+        }
+        finally { File.Delete(holdReady); }
+        await loading;
+        var loadedObservation = CheckWorkers(1);
+        var workerIds = loadedObservation.Workers.Values.SelectMany(worker => worker.Processes).ToHashSet();
+        Check(WindowsObservation.ExternalGpuUse(workerIds.Select(pid => new GpuCounters.EngineUse(pid, "fixture", 95)), workerIds) == 0 &&
+            WindowsObservation.ExternalGpuUse(workerIds.Select(pid => new GpuCounters.EngineUse(pid, "fixture", 95))
+                .Append(new(int.MaxValue, "fixture", 80)), workerIds) == 80,
+            "all owned Basalt inference engines are excluded from external GPU activity");
         Check(catalog.View.Models.Single(m => m.Id == first.Id).Instance is { Busy: false },
             "Basalt becomes ready on another loopback port while the preferred port is occupied");
         var chat = new DefaultHttpContext();
@@ -131,6 +173,7 @@ internal static class BasaltSwapChecks
             catalog.View.Models.Single(m => m.Id == second.Id).Instance is not null,
             $"replacement loaded promptly ({watch.Elapsed.TotalMilliseconds:F0} ms)");
         CheckNoUnloadCalls();
+        CheckSettling(CheckWorkers(1));
 
         using var secondOwner = Process.GetProcessById(catalog.View.Endpoints.Single(e => e.Id == second.EndpointId).OwnedProcessId!.Value);
         using var secondServer = Process.GetProcessById(int.Parse(await File.ReadAllTextAsync(configs[1] + ".started", ct)));
@@ -142,15 +185,82 @@ internal static class BasaltSwapChecks
             catalog.View.Models.Single(m => m.Id == second.Id).Instance is null,
             $"manual unload promptly releases the owned job ({watch.Elapsed.TotalMilliseconds:F0} ms)");
         CheckNoUnloadCalls();
+        CheckSettling(CheckWorkers(0));
         await catalog.ManageAsync(second.Id, true, ct);
         var release = await catalog.ReleaseManagedAsync(ct, includeYolo: true);
         Check(release.Error is null && catalog.View.Endpoints.Single(e => e.Id == second.EndpointId).OwnedProcessId is null,
             "safety release still stops the owned job");
         CheckNoUnloadCalls();
+        CheckWorkers(0);
+        foreach (var signal in new[] { "cpu", "gpu" })
+        {
+            await catalog.ManageAsync(first.Id, true, ct);
+            CheckWorkers(1);
+            for (var i = 0; i <= 6; i++)
+            {
+                clock.Advance(2);
+                resources.ApplyObservation(CheckWorkers(1) with { WorkerAttribution = false,
+                    ExternalCpu = 100, ExternalGpu = 100 });
+            }
+            Check(resources.ServingAllowed, "unknown attribution cannot trigger withdrawal");
+            // Use native job attribution with deterministic activity counters and simulated time.
+            for (var i = 0; i <= 6; i++)
+            {
+                clock.Advance(2);
+                resources.ApplyObservation(CheckWorkers(1) with { ExternalCpu = signal == "cpu" ? 100 : 0,
+                    ExternalGpu = signal == "gpu" ? 100 : 0 });
+            }
+            Check(resources.Status.State == ContributionState.Withdrawing,
+                $"sustained external {signal} triggers Basalt withdrawal with cold siblings");
+            using var releaseDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            releaseDeadline.CancelAfter(TimeSpan.FromSeconds(5));
+            while (resources.Status.State != ContributionState.Cooldown)
+            {
+                await resources.AdvanceWithdrawalAsync(catalog, releaseDeadline.Token);
+                await Task.Delay(10, releaseDeadline.Token);
+            }
+            Check(catalog.View.Models.All(model => model.Instance is null) &&
+                settings.Value.Role == LocalRole.Contributor && !resources.ServingAllowed &&
+                resources.Status.Reason == "Sustained external CPU or GPU activity.",
+                $"external {signal} releases the job and enters cooldown without changing the owner role");
+            for (var i = 0; i < 4; i++)
+            {
+                clock.Advance(2);
+                resources.ApplyObservation(CheckWorkers(0) with { ExternalCpu = 0, ExternalGpu = 0 });
+                if (i < 2) Check(!resources.ServingAllowed, "quiet cooldown is honored");
+            }
+            Check(resources.ServingAllowed, $"quiet Basalt resumes after simulated {signal} cooldown");
+            await catalog.ManageAsync(second.Id, true, ct);
+            CheckWorkers(1);
+            await catalog.ManageAsync(second.Id, false, ct);
+        }
+        CheckNoUnloadCalls();
         Console.WriteLine("Basalt swap checks passed.");
+
+        ResourceObservation CheckWorkers(int loaded)
+        {
+            var snapshot = catalog.ResourceView;
+            var observation = windows.Sample(snapshot, clock.GetUtcNow());
+            if (!(observation.WorkerAttribution && observation.Workers.Count == 3 &&
+                observation.Workers.Values.Count(worker => worker.Processes.Length > 0) == loaded))
+                throw new Exception("All three Basalt profiles must have exact attribution across cold, startup, swap and release.");
+            foreach (var current in snapshot.Endpoints)
+                if (!observation.Workers[current.Id].Processes.SequenceEqual(current.ExactProcessIds!.Order()))
+                    throw new Exception("Attributed workers must match the complete owned job PID set.");
+            return observation;
+        }
+
+        void CheckSettling(ResourceObservation observation) => Check(observation.ExternalCpu is null && observation.ExternalGpu is null,
+            "worker churn leaves external activity unknown until counters settle");
 
         void CheckNoUnloadCalls() => Check(configs.All(config => !File.Exists(config + ".unload-calls")),
             "zero unload HTTP calls, even with disk persistence configured and an indefinitely blocked endpoint");
+    }
+    private sealed class Clock : TimeProvider
+    {
+        private DateTimeOffset now = new(2027, 1, 1, 0, 0, 0, TimeSpan.Zero);
+        public override DateTimeOffset GetUtcNow() => now;
+        public void Advance(int seconds) => now = now.AddSeconds(seconds);
     }
     private static void Check(bool condition, string message)
     {

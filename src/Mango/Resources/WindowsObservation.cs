@@ -21,13 +21,16 @@ internal sealed class WindowsObservation : IDisposable
     {
         var memory = WindowsMemory.ReadWithCommit();
         var endpoints = view.Endpoints.Where(endpoint => (endpoint.Mode == ProviderMode.Managed || view.Models.Any(model => model.EndpointId == endpoint.Id && model.Busy)) &&
-            (endpoint.ExclusiveHost ? endpoint.HostReserved : endpoint.Online || endpoint.OwnedProcessId.HasValue)).ToArray();
+            (endpoint.ExclusiveHost ? endpoint.HostReserved : endpoint.Online || endpoint.OwnedProcessId.HasValue || OwnedBasalt(endpoint))).ToArray();
         var roots = new Dictionary<Guid, (int[] Processes, bool Exact)>();
-        var listeners = endpoints.Any(endpoint => !endpoint.ExclusiveHost && !endpoint.OwnedProcessId.HasValue) ? ReadListeners() : [];
+        var listeners = endpoints.Any(endpoint => !endpoint.ExclusiveHost && !OwnedBasalt(endpoint) && !endpoint.OwnedProcessId.HasValue) ? ReadListeners() : [];
         foreach (var endpoint in endpoints)
         {
-            if (endpoint.ExclusiveHost)
+            if (endpoint.ExclusiveHost || OwnedBasalt(endpoint))
             {
+                // An owned job reports every worker, including detached descendants. A
+                // cold Basalt profile has a known empty set, not a missing listener.
+                // Null means the job could not be observed; never guess from its port.
                 if (endpoint.ExactProcessIds is { } assigned)
                     roots[endpoint.Id] = (assigned, true);
                 continue;
@@ -144,6 +147,9 @@ internal sealed class WindowsObservation : IDisposable
 
     internal static bool StableWorkers(IEnumerable<(int Id, long Start)> before, IEnumerable<(int Id, long Start)> after) =>
         before.ToHashSet().SetEquals(after);
+
+    private static bool OwnedBasalt(EndpointStatus endpoint) =>
+        endpoint.Profile == ProviderProfile.Basalt && endpoint.Mode == ProviderMode.Managed;
 
     internal static double ExternalGpuUse(IEnumerable<GpuCounters.EngineUse> engines, ISet<int> workers) =>
         engines.Where(item => !workers.Contains(item.Process)).GroupBy(item => item.Engine)
