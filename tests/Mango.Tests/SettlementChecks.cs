@@ -186,6 +186,7 @@ internal static class SettlementChecks
         CheckFenced("failed inventory cannot reuse cached proof");
         await File.WriteAllTextAsync(gguf, "fixture inventory only");
         using var lifetime = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var inventoryStart = clock.GetTimestamp();
         var run = providers.RunAsync(lifetime.Token, refreshInventory: false);
         async Task AwaitTimerAsync(TimeSpan delay)
         {
@@ -195,7 +196,7 @@ internal static class SettlementChecks
         {
             await AwaitTimerAsync(interval);
             clock.Advance(ProviderLimits.ControlTimeout);
-            await AwaitTimerAsync(ProviderLimits.InventoryInterval);
+            await AwaitTimerAsync(ProviderLimits.InventoryInterval - clock.GetElapsedTime(inventoryStart));
             CheckFenced("ending automatic retries cannot release an interrupted load");
 
             // A request at another endpoint must wake the actual blocker even after retries stop.
@@ -213,7 +214,7 @@ internal static class SettlementChecks
             await AwaitTimerAsync(interval);
             CheckFenced("the first fresh proof after failure schedules a follow-up on the interrupted endpoint");
             clock.Advance(interval);
-            await AwaitTimerAsync(ProviderLimits.InventoryInterval);
+            await AwaitTimerAsync(ProviderLimits.InventoryInterval - clock.GetElapsedTime(inventoryStart));
             Check(!providers.HasUnsettledLoad(ordinary.Id) && !providers.HasUnsettled(ordinary.Id) &&
                 !resources.HasWork(managed.Id) && !providers.View.Models.Single(model => model.Id == ordinary.Id).Busy,
                 "fresh settlement releases both catalog and resource holds without a restart");

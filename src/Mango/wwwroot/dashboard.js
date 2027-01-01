@@ -216,6 +216,7 @@ async function watchDashboard() {
       reconnect = response.status !== 401 && response.status !== 429;
       throw new Error(response.status === 429 ? "Close another Mango dashboard to connect." : "The live feed is unavailable.");
     }
+    if (activityFeedError) void renewBrowserSession();
     let pending = "";
     const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
     while (true) {

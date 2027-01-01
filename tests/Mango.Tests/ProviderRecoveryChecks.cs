@@ -77,9 +77,13 @@ internal static class ProviderRecoveryChecks
             await using var concurrentServer = await StartFixtureAsync(concurrentPort, concurrent);
             clock.Advance(TimeSpan.FromSeconds(5));
             await UntilAsync(() => providers.View.Endpoints.Single(endpoint => endpoint.Id == concurrentId).Online &&
-                clock.HasTimer(TimeSpan.FromHours(1)), "coalesced maintenance completes");
+                clock.HasTimer(TimeSpan.FromHours(1) - TimeSpan.FromSeconds(5)), "coalesced maintenance preserves the inventory deadline");
             Check(concurrent.Requests == 1 && concurrent.UnexpectedRequests == 0,
                 "a recovery and queued provider event share one authenticated inventory refresh");
+            healthy.Present = false;
+            clock.Advance(TimeSpan.FromHours(1) - TimeSpan.FromSeconds(5));
+            await UntilAsync(() => healthy.Requests == 4 && providers.View.Models.All(model => model.EndpointId == lateId ||
+                model.EndpointId == concurrentId), "an unrelated provider event cannot postpone model removal");
         }
         finally
         {
@@ -163,6 +167,7 @@ internal static class ProviderRecoveryChecks
 
     private sealed class Inventory(bool rejectCredential = false)
     {
+        public volatile bool Present = true;
         private int requests;
         private int unexpected;
         public int Requests => Volatile.Read(ref requests);
@@ -175,6 +180,7 @@ internal static class ProviderRecoveryChecks
                 return Unexpected();
             if (rejectCredential)
                 return Results.Unauthorized();
+            if (!Present) return Results.Json(new { models = Array.Empty<object>() });
             return Results.Text("""
                 {"models":[{"key":"fixture","type":"llm","loaded_instances":[
                     {"id":"fixture","config":{"context_length":4096}}

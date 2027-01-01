@@ -37,6 +37,7 @@ internal sealed class LocalWeb
         builder.Services.ConfigureHttpJsonOptions(options =>
             options.SerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase, allowIntegerValues: false)));
         var app = builder.Build();
+        var tabs = new BrowserSessions(dataDirectory, TimeProvider.System);
         if (peers.Administration is { } administration)
             app.Lifetime.ApplicationStarted.Register(() => administration.SetLoopback(new Uri(app.Urls.Single()), token));
         app.Use(async (context, next) =>
@@ -65,7 +66,7 @@ internal sealed class LocalWeb
             var localApi = context.Request.Path.StartsWithSegments("/api/local");
             if (localApi)
             {
-                if (!HasSession(context))
+                if (!await HasSessionAsync(context, tabs))
                 {
                     context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                     await context.Response.WriteAsJsonAsync(new { error = "Your local session has ended. Open Mango from the tray again.", code = "local_session_required" });
@@ -81,7 +82,7 @@ internal sealed class LocalWeb
                     await PeerRoutes.RejectAsync(context, 503, "The local inference port is unavailable. Open Mango's Node port settings.");
                     return;
                 }
-                await peers.InferenceAsync(context, next, localOrigin && HasSession(context));
+                await peers.InferenceAsync(context, next, localOrigin && await HasSessionAsync(context, tabs));
                 return;
             }
             await next(context);
@@ -94,6 +95,7 @@ internal sealed class LocalWeb
             : OperatingSystem.IsLinux() ? LinuxObservation.ReadRam().Total : (ulong)GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
         var defaultRamMiB = LocalSettings.DefaultRamReserveMiB(physicalRam);
         var local = app.MapGroup("/api/local");
+        local.MapPost("/browser-session", async () => new { Token = await tabs.IssueAsync() });
         local.MapGet("/settings", (HttpContext context) =>
         {
             var current = settings.Value;
@@ -238,13 +240,16 @@ internal sealed class LocalWeb
         return fetchSite.Count == 0 || (fetchSite.Count == 1 && fetchSite[0] is "same-origin" or "none");
     }
 
-    private bool HasSession(HttpContext context)
+    private async Task<bool> HasSessionAsync(HttpContext context, BrowserSessions tabs)
     {
         const string prefix = "Bearer ";
         var header = context.Request.Headers.Authorization;
-        return header.Count == 1 && header[0] is { } value &&
-            value.Length == prefix.Length + token.Length && value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) &&
-            CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(value[prefix.Length..]), Encoding.UTF8.GetBytes(token));
+        if (header.Count != 1 || header[0] is not { } value || value.Length != prefix.Length + token.Length ||
+            !value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            return false;
+        var secret = value[prefix.Length..];
+        return CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(secret), Encoding.UTF8.GetBytes(token)) ||
+            await tabs.AcceptsAsync(secret);
     }
 
     private sealed record SettingsUpdate(LocalSettings? Settings, bool AcceptReducedReserve);

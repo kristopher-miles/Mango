@@ -97,7 +97,7 @@
 <p id="provider-applied" class="muted"></p><div class="serving-quick"><label class="switch">Contribute this computer<input type="checkbox" data-setting="role" data-role-switch></label><span class="field-status" data-setting-status="role"></span><label>Benchmark policy<select data-setting="benchmarkPolicy"><option value="never">Never</option><option value="now">Run now</option><option value="whenConvenient">When convenient</option></select></label></div></div><p id="provider-status" role="status" class="field-status"></p></section><p id="catalog-status" class="field-status" role="status"></p>
 <div class="serving-grid">
 <section class="panel inventory" aria-labelledby="inventory-title">
-  <div class="panel-heading"><h2 id="inventory-title">Model inventory</h2><div class="tools"><span id="model-count" class="muted"></span><button id="inventory-expand" type="button" class="quiet icon-control" aria-label="Expand inventory" title="Expand inventory" aria-pressed="false"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#expand"></use></svg></button></div></div>
+  <div class="panel-heading"><h2 id="inventory-title">Model inventory</h2><div class="tools"><span id="model-count" class="muted"></span><button id="inventory-history" type="button" class="quiet icon-control" aria-haspopup="dialog" aria-label="Model history" title="Model history" hidden><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#history"></use></svg></button><button id="inventory-expand" type="button" class="quiet icon-control" aria-label="Expand inventory" title="Expand inventory" aria-pressed="false"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#expand"></use></svg></button></div></div>
   <div class="inventory-search"><label class="sr-only" for="model-search">Find a model by name, alias, provider or address</label><input id="model-search" type="search" placeholder="Find a model…"><label class="sr-only" for="model-residency">Residency</label><select id="model-residency"><option value="">Any residency</option><option value="loaded">Loaded</option><option value="busy">Busy</option><option value="unloaded">Unloaded</option><option value="unknown">Unobserved</option></select></div>
   <div class="filter-tools"><div id="model-categories" role="group" aria-label="Filter by capabilities (match all selected)"></div><button id="inventory-help" type="button" class="quiet icon-control" aria-label="Inventory glyph guide" title="Inventory glyph guide" aria-expanded="false" aria-controls="glyph-guide"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#help"></use></svg></button></div>
   <div id="glyph-guide" hidden></div>
@@ -461,13 +461,18 @@
         </form><p id="clear-feedback" class="field-status" role="status"></p></section></section>
 </div>
 </div></main>
-<dialog id="admin-dialog" aria-labelledby="admin-dialog-title"><div class="dialog-heading"><h2 id="admin-dialog-title">Unlock administration</h2><button type="button" data-close-dialog class="quiet icon-control" aria-label="Close" title="Close"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#close"></use></svg></button></div><p class="muted">Manage shared network settings for ten minutes. This computer's local protection remains under your control.</p><form id="network-unlock">
+<dialog id="model-history" aria-labelledby="history-title">
+  <div class="dialog-heading"><h2 id="history-title">Model history</h2><button type="button" data-close-dialog class="quiet icon-control" aria-label="Close" title="Close"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#close"></use></svg></button></div>
+  <p class="muted">These models are missing from this computer’s latest inventory. Mango restores saved settings when the same deployment returns.</p>
+  <div id="history-models"></div>
+</dialog>
+<dialog id="admin-dialog" aria-labelledby="admin-dialog-title"><div class="dialog-heading"><h2 id="admin-dialog-title">Unlock administration</h2><button type="button" data-close-dialog class="quiet icon-control" aria-label="Close" title="Close"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#close"></use></svg></button></div><p class="muted">Manage shared network settings for one hour. Click the open lock to lock immediately. This computer's local protection remains under your control.</p><form id="network-unlock">
             <fieldset>
               <legend>Unlock network administration</legend>
               <label>Master password<input name="password" type="password" maxlength="256" autocomplete="off" required></label>
-              <button type="submit">Unlock for 10 minutes</button>
+              <button type="submit">Unlock for 1 hour</button>
             </fieldset>
-          </form><button id="admin-lock" class="quiet" type="button" hidden>Lock</button><p id="admin-feedback" class="field-status" role="status"></p></dialog>
+          </form><p id="admin-feedback" class="field-status" role="status"></p></dialog>
 <dialog id="network-secret" aria-labelledby="network-secret-title"><div class="dialog-heading"><h2 id="network-secret-title">Keep this secret</h2><button id="network-hide-secret" type="button" class="quiet">Close</button></div><label id="network-secret-label" for="network-secret-value"></label><textarea id="network-secret-value" rows="3" readonly></textarea><div class="actions"><button id="network-copy-secret" type="button" class="quiet icon-control" aria-label="Copy" title="Copy"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#copy"></use></svg></button><button id="network-download" type="button" class="secondary">Download recovery record</button></div><p id="secret-feedback" role="status"></p></dialog>
 <dialog id="pending-dialog" aria-labelledby="pending-title"><div class="dialog-heading"><h2 id="pending-title">Unfinished changes</h2><button type="button" data-close-dialog class="quiet icon-control" aria-label="Close" title="Close"><svg class="glyph" aria-hidden="true"><use href="/glyphs.svg#close"></use></svg></button></div><div id="pending-list"></div></dialog>
 </body></html>

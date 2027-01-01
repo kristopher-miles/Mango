@@ -33,7 +33,7 @@ function nodeInventory(catalog, network, owner, local, profiles) {
     if (endpoint.profile) endpoints.set(endpoint.id, endpoint);
   }
   const items = local ? catalog.models.map(item => ({ id: item.id, owner, local: item, desired: desired.get(item.id) }))
-    : Array.from(desired, ([id, wanted]) => ({ id, owner, desired: wanted }));
+    : Array.from(desired, ([id, wanted]) => ({ id, owner, desired: wanted })).filter(item => observed.has(item.id));
   for (const item of items) {
     item.observed = observed.get(item.id);
     item.endpointId = item.local?.endpointId ?? item.observed?.endpoint;

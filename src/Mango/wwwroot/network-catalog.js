@@ -547,6 +547,34 @@ function toggleInventory() {
   button.setAttribute("aria-label", button.title);
   button.querySelector("use").setAttribute("href", "/glyphs.svg#" + (expanded ? "collapse" : "expand"));
 }
+const historyDialog = document.querySelector("#model-history");
+const historyControl = document.querySelector("#inventory-history");
+function renderModelHistory() {
+  const saved = (networkView?.historicalModels || []).filter(model => model.owner === servingNode);
+  historyControl.hidden = !saved.length;
+  if (!historyDialog.open) return;
+  const host = document.querySelector("#serving-node").selectedOptions[0]?.textContent;
+  document.querySelector("#history-title").textContent = "Model history · " + host;
+  const list = document.querySelector("#history-models");
+  const signature = JSON.stringify(saved);
+  if (list.dataset.signature === signature) return;
+  list.dataset.signature = signature;
+  list.replaceChildren(...saved.sort((a, b) => a.name.localeCompare(b.name)).map(model => {
+    const row = element("article");
+    row.append(element("strong", model.name));
+    function scores(ratings) {
+      return Object.entries(ratings || {}).filter(([, score]) => score != null)
+        .map(([label, score]) => label + " " + score + "/5").join(" · ");
+    }
+    const exact = scores(model.ratings), alias = scores(model.aliasRatings);
+    if (exact) row.append(element("div", exact, "muted"));
+    if (model.alias) row.append(element("div", ["Alias · " + model.alias, alias].filter(Boolean).join(" · ")));
+    return row;
+  }));
+  if (!saved.length) list.textContent = "No previous models are missing.";
+}
+historyControl.addEventListener("click", () => { historyDialog.showModal(); renderModelHistory(); });
+
 function renderServingModels() {
   if (route.node && !networkView) return;
   const all = servingModels();
@@ -609,7 +637,7 @@ function renderServing() {
     : "Requested configuration for the selected computer · Local permissions and qualification must be set there.";
   document.querySelector(".serving-quick").hidden = !local;
   document.querySelector("#local-placement").hidden = !local || !(catalogView.models.length || catalogView.selected || selectionWriter?.pending);
-  renderProvider(); renderServingModels();
+  renderProvider(); renderServingModels(); renderModelHistory();
   if (typeof renderQualification === "function") renderQualification();
   renderAliasScope();
 }

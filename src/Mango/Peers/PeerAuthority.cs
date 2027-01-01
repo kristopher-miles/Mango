@@ -274,16 +274,16 @@ internal sealed partial class PeerNetwork
         return after.Records;
     }
 
-    public async Task<AdminUnlock> UnlockAsync(UnlockRequest input, IPAddress source, CancellationToken cancellation)
+    public async Task<AdminUnlock> UnlockAsync(UnlockRequest input, IPAddress source, CancellationToken cancellation, bool cli = false)
     {
         var current = Snapshot;
         RequireMember(current);
         var authority = current.Records.Authority ?? throw new PeerFailure(409, "No local network authority is available.");
         await CheckPasswordAsync(input.Password, authority, source, cancellation);
-        return GrantAdmin(current);
+        return GrantAdmin(current, cli ? PeerLimits.CliLifetime : PeerLimits.UnlockLifetime);
     }
 
-    internal AdminUnlock GrantAdmin(PeerSnapshot expected)
+    internal AdminUnlock GrantAdmin(PeerSnapshot expected, TimeSpan lifetime)
     {
         lock (authorization)
         {
@@ -292,7 +292,7 @@ internal sealed partial class PeerNetwork
                 now.Records.Authority != expected.Records.Authority || !IsMember)
                 throw new PeerFailure(409, "Network authority changed. Unlock again.");
             var token = PeerCredentials.Secret();
-            var expires = clock.GetUtcNow() + PeerLimits.UnlockLifetime;
+            var expires = clock.GetUtcNow() + lifetime;
             if (unlocks.Count >= 16)
                 unlocks.Remove(unlocks.MinBy(entry => entry.Value.Expires).Key);
             unlocks.Add(PeerCredentials.Digest(token), new(now.Records.Identity!.Generation, now.Records.Authority.Revision, expires));

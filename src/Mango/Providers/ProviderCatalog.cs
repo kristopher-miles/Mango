@@ -169,22 +169,28 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
             if (refreshInventory)
                 await RefreshAsync(null, stopping);
             var idleCheckInterval = TimeSpan.FromSeconds(10);
-            var lastIdleCheck = Stopwatch.GetTimestamp();
+            var lastInventory = clock.GetTimestamp();
+            var lastIdleCheck = lastInventory;
             while (!stopping.IsCancellationRequested)
             {
                 var reserved = View.Endpoints.Any(endpoint => endpoint.HostReserved);
-                if (reserved && Stopwatch.GetElapsedTime(lastIdleCheck) >= idleCheckInterval)
+                if (reserved && clock.GetElapsedTime(lastIdleCheck) >= idleCheckInterval)
                 {
                     await ReleaseIdleStrataAsync(stopping);
-                    lastIdleCheck = Stopwatch.GetTimestamp();
+                    lastIdleCheck = clock.GetTimestamp();
                 }
-                var wait = reserved ? idleCheckInterval : ProviderLimits.InventoryInterval;
-                if (!await WaitForWakeAsync(wake, wait, stopping))
+                // An event on one endpoint must not postpone discovery on all the others.
+                var wait = ProviderLimits.InventoryInterval - clock.GetElapsedTime(lastInventory);
+                if (wait <= TimeSpan.Zero)
                 {
-                    if (!reserved)
-                        await RefreshAsync(null, stopping);
+                    await RefreshAsync(null, stopping);
+                    lastInventory = clock.GetTimestamp();
                     continue;
                 }
+                if (reserved && wait > idleCheckInterval)
+                    wait = idleCheckInterval;
+                if (!await WaitForWakeAsync(wake, wait, stopping))
+                    continue;
                 await Task.Delay(ProviderLimits.RefreshCoalesceInterval, clock, stopping);
                 foreach (var id in pendingRefreshes.Keys)
                 {

@@ -4,6 +4,29 @@ namespace Mango.Peers;
 
 internal sealed record RatedCapability(string Name, string Kind, int Rating, Revision Revision);
 
+internal sealed record HistoricalModel(Guid Owner, string Name, string? Alias, Dictionary<string, int?> Ratings,
+    Dictionary<string, int?>? AliasRatings)
+{
+    internal static HistoricalModel? From(SharedModel model, ModelRatings ratings)
+    {
+        // Before ExactName, the compatibility alias carried the native identifier.
+        var name = Readable(model.ExactName) ?? (model.AliasExplicit == false ? Readable(model.Alias) : null);
+        if (name is null) return null;
+        var alias = Readable(model.UserAlias);
+        return new(model.Owner, name, alias, ratings.Exact(name)?.Ratings ?? model.Ratings, ratings.Alias(alias)?.AliasRatings);
+
+        string? Readable(string? text)
+        {
+            if (text is null || !ProviderIdentity.PublicIdentifier(text) || ProviderIdentity.IsInstanceUuid(text) ||
+                text.Equals(model.Deployment, StringComparison.OrdinalIgnoreCase) ||
+                text.Length >= 32 && text.All(char.IsAsciiHexDigit) ||
+                text.StartsWith("model-", StringComparison.OrdinalIgnoreCase) && text.Length == 18 && text[6..].All(char.IsAsciiHexDigit))
+                return null;
+            return text;
+        }
+    }
+}
+
 internal sealed class ModelRatings
 {
     private readonly Dictionary<(Guid Owner, string Deployment), string> observedNames;

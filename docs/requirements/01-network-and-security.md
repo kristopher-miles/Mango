@@ -51,7 +51,7 @@ Ordinary forgotten-password recovery is separate: use the recovery key to replac
 
 **AUTH-06 — I.** Losing both administrative secrets does not erase installed provider models. Existing enrolled peers may still function while their credentials remain usable, but Mango must not offer an unauthenticated takeover path. Creating a replacement network remains possible; imported configuration must not import obsolete authority as valid.
 
-**AUTH-07 — C, Q04.** All enrolled nodes can use resources and view shared state. Require a short administrative unlock for changing shared settings, enrollment, key management, retention deletion, or network update policy. Local-only controls require a session on the target machine. Public inference credentials never grant administrative authority.
+**AUTH-07 — C, Q04.** All enrolled nodes can use resources and view shared state. Require an administrative unlock for changing shared settings, enrollment, key management, retention deletion, or network update policy. Browser administration lasts one hour or until the user clicks the open lock, the page reloads, or Mango restarts. Local-only controls require a session on the target machine. An authenticated tab can reconnect after a restart using its local browser credential without restoring administration. Public inference credentials never grant administrative authority.
 
 ## Inference keys
 

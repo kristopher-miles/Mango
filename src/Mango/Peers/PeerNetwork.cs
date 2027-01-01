@@ -101,6 +101,25 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
         var status = Volatile.Read(ref tailnet);
         var localModels = providers.View.Models.ToDictionary(model => model.Id, StringComparer.Ordinal);
         var ratings = new ModelRatings(current, localModels);
+        // Settings survive a provider outage. Only a host observation puts a deployment in inventory.
+        var observed = current.Records.Catalogs.SelectMany(catalog =>
+            catalog.Models.Select(model => (catalog.Node, model.Id))).ToHashSet();
+        var inventory = new List<SharedModel>();
+        var history = new List<HistoricalModel>();
+        foreach (var model in current.Records.Models)
+        {
+            if (model.Removed || !current.Nodes.TryGetValue(model.Owner, out var owner) || owner.Removed)
+                continue;
+            var present = model.Owner == current.Self?.Id ? localModels.ContainsKey(model.Deployment)
+                : observed.Contains((model.Owner, model.Deployment));
+            if (present)
+            {
+                var alias = CatalogAlias(model, current.Self?.Id, localModels);
+                inventory.Add(EffectiveRatings(model, ratings) with { Alias = alias, AliasRatings = ratings.Alias(alias)?.AliasRatings });
+            }
+            else if (HistoricalModel.From(model, ratings) is { } saved)
+                history.Add(saved);
+        }
         var reconciliationStatus = Volatile.Read(ref lastReconciliation);
         var members = current.Nodes.Values.Where(node => !node.Removed).OrderBy(node => node.Joined).ThenBy(node => node.Id)
             .Select((node, index) => (Node: node, JoinOrder: index + 1)).ToArray();
@@ -129,12 +148,8 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
             RecoveryWarning = store.RecoveryWarning,
             Nodes = contact.ToArray(),
             Keys = current.Records.Keys.Select(KeyView).ToArray(),
-            Models = current.Records.Models.Where(model => !model.Removed)
-                .Select(model =>
-                {
-                    var alias = CatalogAlias(model, current.Self?.Id, localModels);
-                    return EffectiveRatings(model, ratings) with { Alias = alias, AliasRatings = ratings.Alias(alias)?.AliasRatings };
-                }).ToArray(),
+            Models = inventory,
+            HistoricalModels = history,
             ProviderIntents = current.Records.Providers ?? [],
             Catalogs = current.Records.Catalogs,
             QueueWaitSeconds,
@@ -539,13 +554,15 @@ internal sealed partial class PeerNetwork(string directory, int port, ProviderCa
                 .Take(PeerLimits.Models - existingModels.Count).Select(model => ToShared(self.Id, model, catalog.Revision)).ToArray();
             var migrated = view.Models.Select(model =>
             {
-                if (!existingModels.TryGetValue(PeerValidation.ModelId(self.Id, model.Id), out var prior) || prior.Removed ||
-                    prior.AliasExplicit == true || RequestedAlias(prior, model) is not null)
+                if (!existingModels.TryGetValue(PeerValidation.ModelId(self.Id, model.Id), out var prior) || prior.Removed)
                     return null;
-                var identifier = model.ProviderIdentifiers.FirstOrDefault(ProviderCatalog.ValidAlias);
-                return prior.Alias == identifier && prior.AliasExplicit == false ? null :
-                    prior with { Alias = identifier, AliasExplicit = false, Revision = catalog.Revision,
-                        RatingsRevision = prior.RatingsRevision ?? (prior.Ratings.Count > 0 ? prior.Revision : null) };
+                var updated = prior;
+                if (prior.ExactName is null && ProviderIdentity.PublicIdentifier(ModelRatings.ExactName(model)))
+                    updated = updated with { ExactName = ModelRatings.ExactName(model) };
+                if (prior.AliasExplicit != true && RequestedAlias(prior, model) is null)
+                    updated = updated with { Alias = model.ProviderIdentifiers.FirstOrDefault(ProviderCatalog.ValidAlias), AliasExplicit = false };
+                return updated == prior ? null : updated with { Revision = catalog.Revision,
+                    RatingsRevision = prior.RatingsRevision ?? (prior.Ratings.Count > 0 ? prior.Revision : null) };
             }).OfType<SharedModel>().ToArray();
             var providerIntents = current.Records.Providers ?? [];
             var addedEndpoints = view.Endpoints.Where(endpoint => providerIntents.All(item => item.Owner != self.Id || item.Id != endpoint.Id))

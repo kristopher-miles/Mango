@@ -237,7 +237,8 @@ internal static class PeerLimits
     public static readonly TimeSpan ReconcileTimeout = TimeSpan.FromSeconds(12);
     public static readonly TimeSpan KeyLookupTimeout = TimeSpan.FromSeconds(2);
     public static readonly TimeSpan NegativeLifetime = TimeSpan.FromSeconds(30);
-    public static readonly TimeSpan UnlockLifetime = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan UnlockLifetime = TimeSpan.FromHours(1);
+    public static readonly TimeSpan CliLifetime = TimeSpan.FromMinutes(10);
 }
 
 internal sealed class PeerFailure(int status, string message, string? code = null) : Exception(message)

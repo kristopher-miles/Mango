@@ -7,6 +7,19 @@ internal static class WebUiChecks
 {
     public static async Task RunAsync(string root)
     {
+        var clock = new ProviderRecoveryChecks.MaintenanceClock();
+        var directory = Directory.CreateDirectory(Path.Combine(root, "tab-test")).FullName;
+        var tabs = new BrowserSessions(directory, clock);
+        var token = await tabs.IssueAsync();
+        clock.Advance(TimeSpan.FromHours(23));
+        Check(await tabs.IssueAsync() == token, "an open dashboard refreshes its restart window");
+        clock.Advance(TimeSpan.FromHours(2));
+        var restarted = new BrowserSessions(directory, clock);
+        Check(await restarted.AcceptsAsync(token) && !await restarted.AcceptsAsync(PeerCredentials.Secret()),
+            "only the previously authenticated browser resumes");
+        clock.Advance(TimeSpan.FromHours(22));
+        Check(!await restarted.AcceptsAsync(token), "a dormant browser verifier expires");
+        Check(await tabs.AcceptsAsync(token), "suspending a tab does not expire it on the original process");
         var store = new SnapshotFile<LocalSettings>(Path.Combine(root, "ui-preferences.json"), LocalSettings.Validate);
         await store.LoadAsync(new());
         var baseline = store.Value;

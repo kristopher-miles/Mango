@@ -72,7 +72,7 @@ internal sealed class RemoteAdmin(PeerNetwork peers, TimeProvider clock) : IDisp
             throw new PeerFailure(400, "Supply one administration credential.");
         if (input.Password is { } password)
         {
-            var admin = await peers.UnlockAsync(new(password), source, cancellation);
+            var admin = await peers.UnlockAsync(new(password), source, cancellation, cli: true);
             lock (sync)
                 return Open(admin, source, null);
         }
@@ -83,7 +83,7 @@ internal sealed class RemoteAdmin(PeerNetwork peers, TimeProvider clock) : IDisp
         if (Decode(input.Code!) is { } code &&
             await peers.ClaimLoginCodeAsync(snapshot, code.Digest, code.IssuerTag, cancellation) is { } lease)
         {
-            var admin = peers.GrantAdmin(snapshot);
+            var admin = peers.GrantAdmin(snapshot, PeerLimits.CliLifetime);
             lock (sync)
                 return Open(admin, source, lease);
         }
@@ -144,7 +144,7 @@ internal sealed class RemoteAdmin(PeerNetwork peers, TimeProvider clock) : IDisp
                     return new(id, prior);
                 if (grant.RedeemedBy is not null || grant.ExpiresAt <= now)
                     return null;
-                var until = now + PeerLimits.UnlockLifetime;
+                var until = now + PeerLimits.CliLifetime;
                 codes[id] = grant with { RedeemedBy = requester, Attempt = input.Attempt, LeaseExpiresAt = until };
                 return new(id, until);
             }

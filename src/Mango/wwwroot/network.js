@@ -90,14 +90,11 @@ function renderAdministration() {
   const unlocked = !!administration.token;
   const label = document.querySelector("#admin-label");
   const minutes = Math.max(1, Math.ceil((Date.parse(administration.expiresAt) - Date.now()) / 60000));
-  label.textContent = administration.locking ? "Locking…" : !active ? "Connect network" : unlocked ? `Unlocked · ${minutes} min` : administration.pendingRevocation ? "Locked · Sign-out unconfirmed" : "Locked · Unlock";
+  label.textContent = administration.locking ? "Locking…" : !active ? "Connect network" : unlocked ? `Lock now · ${minutes} min remaining` : administration.pendingRevocation ? "Locked · Retry sign-out" : "Locked · Unlock";
   document.querySelector("#admin-control").title = active ? "Network administration · " + label.textContent : label.textContent;
   if (unlocked || !active) document.querySelector("#admin-toast").hidden = true;
   document.querySelector("#admin-control").dataset.locked = String(active && !unlocked);
   document.querySelector("#admin-control use").setAttribute("href", `/glyphs.svg#${!active ? "network" : unlocked ? "unlock" : "lock"}`);
-  document.querySelector("#admin-lock").hidden = !unlocked && !administration.pendingRevocation;
-  document.querySelector("#admin-lock").textContent = administration.pendingRevocation ? "Retry sign-out" : "Lock administration now";
-  document.querySelector("#admin-lock").disabled = administration.locking;
   document.querySelector("#admin-control").disabled = administration.locking;
   for (const form of [networkForms.issue, networkForms.password, networkForms.reset, networkForms.queue]) form.querySelector("fieldset") ? form.querySelector("fieldset").disabled = !unlocked : [...form.elements].filter(input => !input.hasAttribute("data-admin-unlock")).forEach(input => input.disabled = !unlocked);
   for (const button of [networkPairing, networkLoginCode]) {
@@ -128,27 +125,23 @@ function setAdministration(session) {
 function openAdministration() {
   if (!networkView?.localNode || networkView.reenroll) { navigate("network/setup"); return; }
   const dialog = document.querySelector("#admin-dialog");
-  document.querySelector("#admin-feedback").textContent = administration.token ? `Administration is unlocked until ${timeLabel(administration.expiresAt)}. Unlock again to extend this session.` : "";
+  document.querySelector("#admin-feedback").textContent = "";
   dialog.showModal(); networkForms.unlock.elements.password.focus();
 }
 for (const button of document.querySelectorAll("[data-admin-unlock]")) button.addEventListener("click", openAdministration);
-document.querySelector("#admin-control").addEventListener("click", openAdministration);
-document.querySelector("#admin-lock").addEventListener("click", async () => {
+document.querySelector("#admin-control").addEventListener("click", async () => {
+  if (!administration.token && !administration.pendingRevocation) return openAdministration();
   const revocation = administration.pendingRevocation || { token: administration.token, expiresAt: administration.expiresAt };
-  administration.locking = true; renderAdministration();
-  const protectedWriters = [...writers.values()].filter(w => w.requiresAdmin?.());
-  protectedWriters.forEach(w => w.pause("Administration is locking"));
-  await Promise.allSettled(protectedWriters.map(w => w.running).filter(Boolean));
+  administration.locking = true;
+  setAdministration(null);
   try {
     await api("network/lock", {}, "PUT", revocation.token);
     administration.pendingRevocation = null;
     document.querySelector("#admin-dialog").close();
-    setAdministration(null);
     await Promise.allSettled([loadNetwork(), loadLogs()]);
   } catch (error) {
     administration.pendingRevocation = revocation;
-    setAdministration(null);
-    showSessionError(new Error(`Local controls are locked; server sign-out is unconfirmed until this session expires. Retry sign-out in the top bar. ${error.message}`));
+    showSessionError(new Error(`Local controls are locked; server sign-out is unconfirmed until this session expires. Click the lock to retry sign-out. ${error.message}`));
   } finally { administration.locking = false; renderAdministration(); }
 });
 setInterval(renderAdministration, 60000);

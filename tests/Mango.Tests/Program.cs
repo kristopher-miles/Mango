@@ -197,6 +197,7 @@ static async Task TestHostAsync(string directory)
 {
     using var http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(5) };
     var path = Path.Combine(directory, "local-settings.json");
+    string browserToken;
     using (var host = Launch(directory, "--headless"))
     {
         try
@@ -228,6 +229,10 @@ static async Task TestHostAsync(string directory)
             using var rebinding = await http.SendAsync(wrongHost);
             Check(rebinding.StatusCode == HttpStatusCode.Forbidden, "Foreign Host header denied");
             http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", token);
+            using var tab = await http.PostAsync(new Uri(url, "/api/local/browser-session"), null);
+            browserToken = (await tab.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("token").GetString()!;
+            Check(browserToken != token && !File.ReadAllText(Path.Combine(directory, "browser-sessions.json")).Contains(browserToken),
+                "a browser gets a separate session with only a verifier on disk");
             using var noModels = await http.GetFromJsonAsync<JsonDocument>(modelList);
             Check(noModels!.RootElement.GetProperty("data").GetArrayLength() == 0, "No inference aliases before provider setup");
 
@@ -265,7 +270,10 @@ static async Task TestHostAsync(string directory)
     {
         try
         {
-            var endpoint = await SettingsUrlAsync(http, directory, host);
+            var endpoint = new Uri(await ReadUrlAsync(directory, host), "/api/local/settings");
+            using var oldLauncher = await http.GetAsync(endpoint);
+            Check(oldLauncher.StatusCode == HttpStatusCode.Unauthorized, "a prior launcher token cannot resume a session");
+            http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", browserToken);
             var settings = await ReadSettingsAsync(http, endpoint);
             Check(settings is { Role: LocalRole.Contributor, SampleSeconds: 3, ReducedReserveConsent: true },
                 "Restart preserves latest complete state despite interrupted staging file");

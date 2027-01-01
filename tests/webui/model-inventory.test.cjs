@@ -24,7 +24,7 @@ test('view filters combine reported operations, input capabilities and residency
   assert.deepEqual(models, before);
 });
 
-test('one node shows every provider, including repeat profiles and unobserved peer deployments', () => {
+test('one node shows repeat profiles and drops unobserved peer deployments', () => {
   const endpoints = ['a','b'].map((id, index) => ({ id, profile: 'generic', address: 'http://localhost:' + (8000 + index) }));
   const catalog = { endpoints, models: ['a','b','a'].map((endpointId, index) =>
     ({ endpointId, id: String(index), model: { displayName: 'Same name' } })) };
@@ -41,8 +41,14 @@ test('one node shows every provider, including repeat profiles and unobserved pe
   assert.equal(rows[0].desired, undefined);
   assert.deepEqual(matchingModels(rows, '8001', '', []).map(row => row.item.id), ['1']);
   const remote = nodeInventory(catalog, network, 'peer', false, profiles);
-  assert.deepEqual(remote.map(row => row.providerLabel), ['Generic endpoint · localhost:8000', 'Generic endpoint · localhost:8001', 'Provider unobserved']);
+  assert.deepEqual(remote.map(row => row.providerLabel), ['Generic endpoint · localhost:8000', 'Generic endpoint · localhost:8001']);
   assert.equal(remote[0].local, undefined);
+  network.catalogs[0].models = [];
+  assert.deepEqual(nodeInventory(catalog, network, 'peer', false, profiles), []);
+  network.catalogs[0].models.push({ id: 'old', endpoint: 'a', displayName: 'Returning model' });
+  const [returned] = nodeInventory(catalog, network, 'peer', false, profiles);
+  assert.equal(returned.desired, network.models[2]);
+  assert.equal(inventoryName(returned), 'Returning model');
   endpoints.reverse();
   assert.equal(nodeInventory(catalog, null, 'local', true, profiles)[0].providerHue, rows[0].providerHue);
 });

@@ -66,7 +66,7 @@ These are acceptance scenarios. Qualification requires recorded results on the r
 | AC-35 | Connect distinct versions in the same protocol cutoff window; reject unsafe communication across a later cutoff in either direction. Do not require a current/previous-version matrix. | UPDATE-05–07; C/I Q27 |
 | AC-36 | Review future best-model scenarios without enabling the feature. The catalog retains required information; no hidden classifier runs in ordinary routing. | BEST-01–12; F/I/P Q28 |
 
-| AC-37 | While idle, no periodic full-peer online-map probes occur; local inventory fallback is no more than hourly. Each running node attempts daily reconciliation even when contribution is disabled. | SYNC-06, NFR-03; C Q01/Q22 |
+| AC-37 | While idle, no periodic full-peer online-map probes occur. The hourly inventory fallback stays on schedule through endpoint events. Confirm a removed deployment leaves the local and peer inventories, only readable names enter history, and a returning deployment recovers its alias and ratings. Each running node attempts daily reconciliation even when contribution is disabled. | SYNC-06, NFR-03; C Q01/Q22 |
 | AC-38 | Identical record versions on Windows and Unix, including legacy digest formatting, avoid a record exchange. A reconciliation ping never schedules a reverse exchange. With simulated time and four active peers reporting mismatches, genuine request hints coalesce to at most one targeted round per peer per ten seconds. Missing known model hosts trigger coalesced full discovery no more than once per ten-second cooldown. | SYNC-06, ROUTE-05; C Q05 |
 | AC-39 | In a multi-node network with no reachable peer, refuse key issuance/revocation; allow it with one reachable peer, or in a known singleton. Merge independent key changes and preserve revocations. | KEY-02/09; C Q07 |
 | AC-40 | Verify the RAM and VRAM margins apply only to an additional checked load, honor an owner override, and record below-default acknowledgement once per node. | MEMORY-04; Q14 as amended |
@@ -132,6 +132,8 @@ See [Recorded decisions](09-recorded-decisions.md) for the questionnaire and the
 
 
 ## WebUI repair acceptance, 2026-11-14
+
+With simulated time, verify browser administration at 59 minutes and expiry at one hour. Clicking the open lock revokes only that grant immediately. Restart Mango with an authenticated tab open and verify local access resumes with administration locked. Reject a stale launcher URL and an expired browser credential. An unrelated 401 must leave the workspace visible.
 
 The owner-requested interface repair adds UI-09–UI-12. The detailed scenarios and critique traceability are [A01–A17 in the repair plan](../plan/09-webui-redesign.md#acceptance-checks): exclusive routing, responsive layout, no Save controls, concurrent automatic persistence, automatic setup unlock, authority lifecycle, local ownership, direct Serving workflows, consent and calibration, honest telemetry, logging/key/public boundaries, accessibility, brand, packaging and end-to-end node provisioning. Hardware and browser evidence must distinguish exercised behavior from remaining checks.
 

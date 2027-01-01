@@ -5,7 +5,7 @@ if (fragmentToken !== null) {
   history.replaceState(null, "", location.pathname + location.search);
   if (/^[A-F0-9]{64}$/.test(fragmentToken)) sessionStorage.setItem("mango-session", fragmentToken);
 }
-const token = sessionStorage.getItem("mango-session");
+let token = sessionStorage.getItem("mango-session");
 let localSessionEnded = !token;
 document.documentElement.toggleAttribute("data-session-ended", localSessionEnded);
 addEventListener("hashchange", () => {
@@ -44,14 +44,13 @@ async function api(path, body, method = body == null ? "GET" : "PUT", administra
     body: body != null ? JSON.stringify(body) : undefined, cache: "no-store" });
   if (!response.ok) {
     const details = await response.json().catch(() => ({}));
-    const error = Object.assign(new Error(details.error || details.detail || (response.status === 401
-      ? "Your local session has ended. Open Mango again." : `Mango returned HTTP ${response.status}.`)),
+    const error = Object.assign(new Error(details.error || details.detail || `Mango returned HTTP ${response.status}.`),
       { status: response.status, code: details.code });
     if (error.code === "admin_required" && administration.token === sentAdministration) {
       setAdministration(null);
       showLockedEdit();
     }
-    if (error.code === "local_session_required" || response.status === 401 && !details.error && !details.detail) {
+    if (response.status === 401 && error.code === "local_session_required" && headers.Authorization === `Bearer ${token}`) {
       for (const writer of writers.values()) writer.pause("Local session ended · reopen Mango");
       localSessionEnded = true;
       document.documentElement.toggleAttribute("data-session-ended", true);
@@ -62,6 +61,24 @@ async function api(path, body, method = body == null ? "GET" : "PUT", administra
   }
   return response.status === 204 ? undefined : response.json();
 }
+
+// Keep a tab-scoped credential across managed restarts. A failed renewal
+// leaves the current token and any unsaved edits intact.
+async function renewBrowserSession() {
+  if (localSessionEnded) return;
+  const previous = token;
+  try {
+    const session = await api("browser-session", null, "POST");
+    if (token === previous && /^[A-F0-9]{64}$/.test(session.token)) {
+      sessionStorage.setItem("mango-session", session.token);
+      token = session.token;
+    }
+  } catch (error) {
+    if (!localSessionEnded) showSessionError(new Error("Could not renew this tab. " + error.message));
+  }
+}
+setInterval(renewBrowserSession, 60 * 60 * 1000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) void renewBrowserSession(); });
 
 function element(tag, content, className) {
   const node = document.createElement(tag);
@@ -350,6 +367,7 @@ document.querySelector("#update-share").addEventListener("click", event => perfo
 async function refreshPage(polling = false) {
   if (localSessionEnded || document.hidden) return;
   const jobs = [];
+  if (polling && !settingsWriter) jobs.push(loadSettings().catch(showSessionError));
   const overview = route.page === "overview";
   if (overview || route.group === "protection" || route.group === "serving") jobs.push(loadResources().catch(error => document.querySelector("#resource-feedback").textContent = error.message));
   if (overview || route.group === "serving") jobs.push(readOverviewSource("providers", loadProviders, error => providerStatus.textContent = error.message));
@@ -372,6 +390,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     loadRelease().catch(e => document.querySelector("#release-status").textContent = e.message)
   ];
   if (token) {
+    void renewBrowserSession();
     watchDashboard();
     if (route.page === "overview") void loadOverviewHistory();
   }

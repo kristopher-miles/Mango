@@ -20,7 +20,8 @@ internal static partial class PeerChecks
         const string providerToken = "fixture-provider-token";
         using var http = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(20) };
         var stopped = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        await using var provider = await StartProviderAsync(stopped, providerToken);
+        var present = true;
+        await using var provider = await StartProviderAsync(stopped, providerToken, () => Volatile.Read(ref present));
         await using var ingress = await Host.StartAsync(Path.Combine(root, "public-ingress"), status, Port(address));
         var ownerPath = Path.Combine(root, "public-owner");
         var ownerPort = Port(address);
@@ -79,6 +80,27 @@ internal static partial class PeerChecks
                 owner = node, id = registered.Id, revision = registered.Revision, profile = registered.Profile,
                 address = providerAddress, enabled = true, mode = "managed", token = "forbidden"
             }, admin, expected: 400);
+
+            await Local(http, ingress, "providers/ratings", new { alias = "remote-first", ratings = new { chat = 5 } }, admin, expected: 204);
+            Volatile.Write(ref present, false);
+            await Local(http, owner, "providers/refresh", new { id = registered.Id }, expected: 204);
+            await Eventually(() => Reported(ingress, node, model.Deployment) is null, "owner propagates model removal");
+            foreach (var host in new[] { ingress, owner })
+            {
+                var removed = await Local(http, host, "network");
+                var history = removed.GetProperty("historicalModels").EnumerateArray().Single();
+                Check(removed.GetProperty("models").GetArrayLength() == 0 &&
+                    history.GetProperty("name").GetString() == FixtureModel && history.GetProperty("alias").GetString() == "remote-first" &&
+                    history.GetProperty("ratings").GetProperty("Reasoning").GetInt32() == 4 &&
+                    history.GetProperty("aliasRatings").GetProperty("chat").GetInt32() == 5 &&
+                    !history.ToString().Contains(model.Deployment), "only named history and ratings survive removal");
+            }
+            Volatile.Write(ref present, true);
+            await Local(http, owner, "providers/refresh", new { id = registered.Id }, expected: 204);
+            await Eventually(() => Reported(ingress, node, model.Deployment) is { EffectiveAlias: "remote-first" } returned &&
+                returned.EffectiveRatings?["Reasoning"] == 4, "owner restores a returning model");
+            Check((await Local(http, ingress, "network")).GetProperty("historicalModels").GetArrayLength() == 0,
+                "returning models leave history");
 
             var newAddress = $"http://127.0.0.1:{Port(IPAddress.Loopback)}";
             await Local(http, ingress, "network/providers", new SharedProviderUpdate(node, registered.Id, registered.Revision,

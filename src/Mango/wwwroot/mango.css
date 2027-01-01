@@ -238,6 +238,7 @@ th{font-weight:600;color:var(--muted);background:var(--canvas)}
 #logs-keys,#logs-sources,#logs-coverage,#network-discovered{list-style:none;padding:0}
 dialog{border:1px solid var(--line);border-radius:14px;padding:26px;width:min(560px,calc(100vw - 32px));max-height:calc(100dvh - 40px);color:var(--ink);box-shadow:0 24px 80px #19252233}
 dialog::backdrop{background:#14241f66;backdrop-filter:blur(2px)}
+#history-models article{border-top:1px solid var(--line);padding:12px 0;overflow-wrap:anywhere}
 dialog h2{font-size:21px}
 dialog>button[data-close-dialog],dialog>#network-hide-secret{float:right}
 dialog .field-status{clear:both}
@@ -509,7 +510,7 @@ button[aria-pressed=true].quiet,.inventory-row[aria-pressed=true]{color:var(--gr
 @media(max-width:600px){.alias-options{max-width:100%}}
 :root:not([data-theme=light]) .switch input:checked::after{background:var(--on-green)}
 
-[data-session-ended] :is(#admin-control,#admin-lock,#page-tabs,#admin-toast,.primary-nav,.contribution-status){display:none}
+[data-session-ended] :is(#admin-control,#page-tabs,#admin-toast,.primary-nav,.contribution-status){display:none}
 @media(min-width:1160px){.contribution-status{display:block;color:var(--muted);font-size:12px}.contribution-status>span{display:none}}
 
 .network-activity{container-type:inline-size;font-variant-numeric:tabular-nums}

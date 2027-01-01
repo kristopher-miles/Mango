@@ -102,7 +102,13 @@ internal static partial class PeerChecks
                 return pairing;
             }
             var expired = await IssuePairing();
-            clock.Now = clock.Now.AddHours(1);
+            var session = await Local(http, issuer, "network/unlock", new { password = Password });
+            var browser = session.GetProperty("token").GetString()!;
+            Check(session.GetProperty("expiresAt").GetDateTimeOffset() == clock.GetUtcNow().AddHours(1), "one hour browser unlock");
+            clock.Now = clock.Now.AddMinutes(59);
+            Check(issuer.Network.IsAdmin(browser), "browser administration remains available after 59 minutes");
+            clock.Now = clock.Now.AddMinutes(1);
+            Check(!issuer.Network.IsAdmin(browser), "browser administration expires at one hour");
             await using var joining = await Host.StartAsync(Path.Combine(root, "pairing-join"), status, Port(address));
             var join = new JoinNetworkRequest("Paired node", issuer.TailAddress, Guid.Empty, null, Role: LocalRole.Leech,
                 PairingSecret: expired.Secret, PairingNetworkTag: expired.NetworkTag);
@@ -432,6 +438,12 @@ internal static partial class PeerChecks
         var disk = new PeerSnapshot(new(deleted, null), null);
         Check(disk.Next(a, 5).Time == 16 && deleted.Delta(disk.Versions).IsEmptyDelta &&
             deleted.Delta(active.Versions()).Models.Length == 1, "clock skew and targeted revision delta");
+        var ratings = new ModelRatings(disk, []);
+        Check(HistoricalModel.From(model with { AliasExplicit = false }, ratings) is { Name: "original", Alias: null },
+            "older compatibility aliases retain native names");
+        foreach (var unknown in new[] { null, model.Deployment, "model-0123456789ab", Guid.NewGuid().ToString(), PeerCredentials.Secret() })
+            Check(HistoricalModel.From(model with { Alias = null, ExactName = unknown }, ratings) is null,
+                "unnamed and opaque deployments leave no history labels");
         Check(!Tailnet.Contains(IPAddress.Loopback) && Tailnet.Address("100.64.0.1:4321")?.Port == 4321 &&
             Tailnet.Address("https://100.64.0.1") is null && Tailnet.Address("127.0.0.1") is null,
             "peer addresses are literal Tailscale origins");
@@ -501,13 +513,13 @@ internal static partial class PeerChecks
         return payload;
     }
 
-    private static async Task<WebApplication> StartProviderAsync(TaskCompletionSource stoppedStream, string? providerToken = null)
+    private static async Task<WebApplication> StartProviderAsync(TaskCompletionSource stoppedStream, string? providerToken = null, Func<bool>? available = null)
     {
         var builder = WebApplication.CreateSlimBuilder();
         builder.WebHost.ConfigureKestrel(options => options.Listen(IPAddress.Loopback, 0));
         var app = builder.Build();
         app.MapGet("/props", () => new { default_generation_settings = new { n_ctx = 2048 }, build_info = "fixture" });
-        app.MapGet("/v1/models", () => new { data = new[] { new { id = FixtureModel } } });
+        app.MapGet("/v1/models", () => new { data = new[] { new { id = FixtureModel } }.Where(_ => available?.Invoke() != false) });
         var uncertain = 0;
         app.MapGet("/slots", () => new[] { new { is_processing = Volatile.Read(ref uncertain) != 0 } });
         app.MapPost("/v1/chat/completions/input_tokens", () => new { input_tokens = 12 });

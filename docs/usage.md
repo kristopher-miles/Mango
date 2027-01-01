@@ -46,7 +46,9 @@ Resource history starts when the view opens; missing counters and gaps are label
 
 The fixed navigation opens **Overview**, **Serving**, **Activity**, **Requests**, **Network**, **Protection**, and **System**. Related settings use tabs. Only the current page scrolls. Preferences update automatically: text fields after a short pause or when you leave the field, switches and selections immediately. There are no Save buttons. Inline status distinguishes updating, incomplete, failed, and changed-elsewhere values. Failed drafts stay in this tab, with a sidebar link to unfinished changes; review conflicts or retry after correcting the problem. Closing or reloading with unfinished changes warns before discarding them.
 
-The sidebar always shows network administration state. **Unlock** opens password entry; **Lock** revokes this browser's administration token on the host. Administration expires after ten minutes and is kept only in memory. Local protection and existing provider credentials/process permissions remain local controls, independent of network administration. If the local browser session expires, open Mango again from its tray menu.
+Click the closed lock in the sidebar to unlock network administration for one hour. Click the open lock to revoke this tab’s access immediately. Reloading the page or restarting Mango locks administration. Local protection and provider credentials remain local controls.
+
+An open tab reconnects after a Mango update or restart on the same port. It renews its local session hourly and keeps the credential in the tab’s session storage. Mango saves only a verifier for up to 24 hours after renewal. If that window has elapsed when Mango restarts, open Mango again from the tray.
 
 ## Webchat
 
@@ -83,6 +85,8 @@ Hosted and direct clients use the same scopes, priorities, key revocation, sched
 ## Connect a local model server
 
 Choose a computer in **Serving** to see models from all its providers. Each row shows the provider name and address alongside a colored border. Search by model name, alias, provider, or address. **Manage provider** selects the connection for settings, refresh, and bulk serving controls. These controls affect only that provider.
+
+Mango shares changes when the provider reports them. For providers without change notifications, the hourly scan picks up external changes. Use **Refresh catalog** on the owning computer for an immediate check. The clock icon beside **Model inventory** opens **Model history** when named models are missing. It shows saved model names, aliases and ratings. The same deployment automatically regains its settings when it returns. Entries with only internal IDs are omitted.
 
 Click or focus **Alias** to see aliases from across the network that have the same input and output modalities as this model. Type to narrow the list, use the arrow keys and Enter to choose a suggestion, or type a new alias. Escape closes the list. When a model's modalities are unknown, you can still enter its alias manually.
 
