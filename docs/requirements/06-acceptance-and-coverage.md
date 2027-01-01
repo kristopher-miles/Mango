@@ -146,3 +146,7 @@ A generic provider HTTP 409 with `Mango-Inference-Admission: rejected` confirms 
 ## Interrupted Generic load recovery
 
 Cancel a submitted load during a model switch. Verify that inventory cannot overtake the load call and that a single empty response, rapid repeated checks, absent or malformed proof, failed inspection and late busy or unknown occupancy keep conflicting loads blocked. With simulated time, verify that demand on another endpoint wakes the blocking provider. Two fresh empty snapshots with explicit settlement a refresh interval apart must clear the catalog and resource holds and allow the next model to load exactly once without restarting Mango.
+
+## Resident occupancy after an inference-time refresh
+
+With three managed Basalt endpoints and single-model residency, cold-load one model through chat, then refresh its provider during a gated nonstreaming inference. Both Mango active work and native busy must block switching to a different target and manual unload. After successful completion, refresh cached native busy and restore availability without another request to the resident. Also exercise independent native work ending without an inventory notification: routing and preparation for a different target, and manual unload, must re-observe the resident before deciding. Fresh busy, missing or malformed status, failed inspection, startup work and unsettled attempts must retain their lifecycle fences. Release the old owned job before loading the requested replacement. Keep simulated time for all idle and cooldown checks.

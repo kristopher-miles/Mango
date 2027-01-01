@@ -99,7 +99,11 @@ internal sealed class BasaltAdapter(HttpClient http, ProviderEndpoint endpoint, 
     private async Task<bool> CheckBusyAsync(CancellationToken cancellation)
     {
         var state = await JsonAsync("/status", cancellation);
-        return state.IsTrue("busy") || state.Number("queued") > 0;
+        if (state.Get("busy").ValueKind is not (JsonValueKind.True or JsonValueKind.False) ||
+            state.Get("queued") is not { ValueKind: JsonValueKind.Number } queue ||
+            !queue.TryGetInt32(out var queued) || queued < 0)
+            throw new ProviderFailure(502, "Basalt did not report valid busy and queued status.");
+        return state.IsTrue("busy") || queued > 0;
     }
 
     public override async Task<bool?> CheckIdleAsync(ProviderModel model, CancellationToken cancellation) =>
@@ -197,7 +201,12 @@ internal sealed class BasaltAdapter(HttpClient http, ProviderEndpoint endpoint, 
         return ((IPEndPoint)probe.LocalEndpoint).Port;
     }
 
-    public override Task UnloadAsync(ProviderModel model, CancellationToken cancellation) => StopAsync(cancellation);
+    public override async Task UnloadAsync(ProviderModel model, CancellationToken cancellation)
+    {
+        if (await CheckIdleAsync(model, cancellation) != true)
+            throw new ProviderFailure(409, "Wait for Basalt work to settle before unloading the model.", capacityWait: true);
+        await StopAsync(cancellation);
+    }
 
     internal void Interrupt()
     {

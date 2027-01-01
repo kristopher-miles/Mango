@@ -125,7 +125,7 @@ internal sealed partial class PeerNetwork
             return new(false, Reason: "The serving node is draining for maintenance.");
         if (providers.Placement(shape, deployment, out var refusal) is not { } placement)
             return new(false, Reason: refusal);
-        if (placement.Model is { Busy: false, Instance.Busy: true } && providers.Resources?.BenchmarkOccupiesSlot != true &&
+        if (providers.Resources?.BenchmarkOccupiesSlot != true &&
             !serving.HasConflictingWork(placement))
         {
             await providers.RefreshRoutingOccupancyAsync(placement.Model, cancellation);

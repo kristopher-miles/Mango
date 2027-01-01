@@ -27,9 +27,22 @@ internal static class BasaltSwapChecks
         await using var app = builder.Build();
         app.MapGet("/health", () => new { service = "basalt", model = alias,
             loaded = !File.Exists(config + ".hold-ready"), max_context = 8192 });
-        app.MapGet("/status", () => new { busy = false, queued = 0 });
-        app.MapPost("/v1/chat/completions", (HttpContext context) => context.Request.Headers.Authorization == authorization
-            ? Results.Json(new { id = "basalt-port-fallback" }) : Results.Unauthorized());
+        app.MapGet("/status", () => File.Exists(config + ".status-fail") ? Results.StatusCode(503)
+            : File.Exists(config + ".status-unknown") ? Results.Json(new { })
+            : File.Exists(config + ".status-malformed") ? Results.Json(new { busy = "false", queued = -1 })
+            : Results.Json(new { busy = File.Exists(config + ".chat-active") || File.Exists(config + ".busy"),
+                queued = File.Exists(config + ".queued") ? 1 : 0 }));
+        app.MapPost("/v1/chat/completions", async (HttpContext context) =>
+        {
+            if (context.Request.Headers.Authorization != authorization) return Results.Unauthorized();
+            await File.WriteAllTextAsync(config + ".chat-active", "", context.RequestAborted);
+            try
+            {
+                while (File.Exists(config + ".hold-chat")) await Task.Delay(10, context.RequestAborted);
+                return Results.Json(new { id = "basalt-port-fallback" });
+            }
+            finally { File.Delete(config + ".chat-active"); }
+        });
         app.MapPost("/v1/unload", async (HttpContext context) =>
         {
             await File.AppendAllTextAsync(config + ".unload-calls", "called\n");
@@ -42,7 +55,7 @@ internal static class BasaltSwapChecks
     public static async Task RunAsync(string root)
     {
         if (!OperatingSystem.IsWindows()) return;
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(120));
         var ct = deadline.Token;
         var directory = Directory.CreateDirectory(Path.Combine(root, "basalt-swap")).FullName;
         var executable = Path.Combine(AppContext.BaseDirectory, "basalt.exe");
@@ -235,7 +248,103 @@ internal static class BasaltSwapChecks
             await catalog.ManageAsync(second.Id, false, ct);
         }
         CheckNoUnloadCalls();
+        await CheckOccupancyAsync();
         Console.WriteLine("Basalt swap checks passed.");
+
+        async Task CheckOccupancyAsync()
+        {
+            async Task ChatAsync(Deployment model)
+            {
+                var chatContext = new DefaultHttpContext();
+                chatContext.Request.ContentType = "application/json";
+                chatContext.Request.Body = new MemoryStream(JsonSerializer.SerializeToUtf8Bytes(new {
+                    model = model.Model.NativeId, messages = new[] { new { role = "user", content = "occupancy regression" } }, max_tokens = 1
+                }));
+                chatContext.Response.Body = new MemoryStream();
+                using var payload = await catalog.ReadInferenceAsync(InferenceOperation.Chat, chatContext, ct);
+                var place = catalog.Placement(payload.Shape, model.Id) ?? throw new Exception("Missing occupancy placement");
+                if (place.Model.Instance is null) await catalog.PreparePlacementAsync(place, _ => Task.CompletedTask, ct);
+                var start = catalog.TryStart(payload, model.Id);
+                var result = await (start.Execute ?? throw new Exception(start.Reason))(chatContext, ct);
+                Check(result is { Settled: true, Failure: null }, "occupancy fixture inference completes successfully");
+            }
+
+            ServingPlacement Replacement() => catalog.Placement(request.Shape, second.Id) ?? throw new Exception("Missing replacement");
+            async Task RejectAsync(Func<Task> action, string reason)
+            {
+                try { await action(); throw new Exception("Unsafe lifecycle operation: " + reason); }
+                catch (ProviderFailure error) when (error.Status is 409 or 503 or 502) { }
+                Check(catalog.View.Endpoints.Single(e => e.Id == first.EndpointId).OwnedProcessId.HasValue &&
+                    catalog.View.Models.Single(m => m.Id == second.Id).Instance is null, reason);
+            }
+            async Task RejectBothAsync(string reason)
+            {
+                await RejectAsync(() => catalog.PreparePlacementAsync(Replacement(), _ => Task.CompletedTask, ct), reason + " blocks a different target");
+                await RejectAsync(() => catalog.ManageAsync(first.Id, false, ct), reason + " blocks manual unload");
+            }
+
+            await ChatAsync(first);
+            Check(catalog.View.Models.Single(m => m.Id == first.Id).Available, "cold chat leaves Basalt warm and available");
+            await File.WriteAllTextAsync(configs[0] + ".hold-chat", "", ct);
+            var inference = ChatAsync(first);
+            try
+            {
+                while (!File.Exists(configs[0] + ".chat-active")) await Task.Delay(10, ct);
+                await catalog.RefreshAsync(first.EndpointId, ct);
+                Check(catalog.View.Models.Single(m => m.Id == first.Id) is { Busy: true, Instance.Busy: true },
+                    "provider refresh during inference records both active and native busy");
+                await RejectBothAsync("active inference after refresh");
+            }
+            finally { File.Delete(configs[0] + ".hold-chat"); }
+            await inference;
+            Check(catalog.View.Models.Single(m => m.Id == first.Id) is { Busy: false, Instance.Busy: false, Available: true },
+                "settled completion reobserves cached busy without another resident request");
+
+            await File.WriteAllTextAsync(configs[0] + ".busy", "", ct);
+            await RejectBothAsync("new native work after cached idle inventory");
+            await catalog.RefreshAsync(first.EndpointId, ct);
+            await RejectBothAsync("native busy without Mango execution");
+            foreach (var suffix in new[] { ".status-unknown", ".status-malformed", ".status-fail" })
+            {
+                await File.WriteAllTextAsync(configs[0] + suffix, "", ct);
+                await RejectBothAsync("unknown or failed native status " + suffix);
+                File.Delete(configs[0] + suffix);
+            }
+            catalog.RestoreUnsettled(first.EndpointId, first.Id);
+            await catalog.RefreshAsync(first.EndpointId, ct);
+            await RejectBothAsync("unsettled work");
+            File.Delete(configs[0] + ".busy");
+            await catalog.RefreshAsync(first.EndpointId, ct);
+            Check(!catalog.HasUnsettled(first.Id), "explicit fresh idle observation settles the prior work");
+
+            await File.WriteAllTextAsync(configs[0] + ".queued", "", ct);
+            await catalog.RefreshAsync(first.EndpointId, ct);
+            await RejectBothAsync("native queued work");
+            File.Delete(configs[0] + ".queued");
+
+            await File.WriteAllTextAsync(configs[0] + ".busy", "", ct);
+            await catalog.RefreshAsync(first.EndpointId, ct);
+            File.Delete(configs[0] + ".busy");
+            await catalog.RefreshRoutingOccupancyAsync(Replacement().Model, ct);
+            Check(catalog.View.Models.Single(m => m.Id == first.Id).Available,
+                "routing a different target reobserves its cached busy resident victim");
+            await File.WriteAllTextAsync(configs[0] + ".busy", "", ct);
+            await catalog.RefreshAsync(first.EndpointId, ct);
+            File.Delete(configs[0] + ".busy");
+            await catalog.PreparePlacementAsync(Replacement(), _ => Task.CompletedTask, ct);
+            Check(catalog.View.Models.Single(m => m.Id == first.Id).Instance is null &&
+                catalog.View.Models.Single(m => m.Id == second.Id).Available,
+                "different target swaps after fresh resident idle proof without resident demand");
+
+            await File.WriteAllTextAsync(configs[1] + ".busy", "", ct);
+            await catalog.RefreshAsync(second.EndpointId, ct);
+            File.Delete(configs[1] + ".busy");
+            await catalog.ManageAsync(second.Id, false, ct);
+            Check(catalog.View.Models.Single(m => m.Id == second.Id).Instance is null,
+                "manual unload reobserves a settled cached busy resident");
+            CheckNoUnloadCalls();
+            CheckWorkers(0);
+        }
 
         ResourceObservation CheckWorkers(int loaded)
         {

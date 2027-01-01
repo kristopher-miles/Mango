@@ -323,6 +323,8 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
 
     internal async Task RefreshRoutingOccupancyAsync(Deployment model, CancellationToken cancellation)
     {
+        if (OccupancyRefreshCandidates(model).Length == 0)
+            return;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         deadline.CancelAfter(TimeSpan.FromMilliseconds(400));
         try
@@ -330,20 +332,43 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
             await operation.WaitAsync(deadline.Token);
             try
             {
-                if (View.Models.FirstOrDefault(item => item.Id == model.Id) is not { Busy: false, Instance.Busy: true })
-                    return;
-                var now = clock.GetTimestamp();
-                if (routingRefreshes.TryGetValue(model.EndpointId, out var previous) &&
-                    clock.GetElapsedTime(previous, now) < ProviderLimits.RefreshCoalesceInterval)
-                    return;
-                routingRefreshes[model.EndpointId] = now;
-                await RefreshOneAsync(model.EndpointId, deadline.Token);
+                await RefreshCachedOccupancyAsync(OccupancyRefreshCandidates(model), deadline.Token, coalesce: true);
             }
             finally { ReleaseOperation(); }
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested && deadline.IsCancellationRequested)
         {
-            SignalRefresh(model.EndpointId);
+            foreach (var candidate in OccupancyRefreshCandidates(model))
+                SignalRefresh(candidate.EndpointId);
+        }
+    }
+
+    private Deployment[] OccupancyRefreshCandidates(Deployment target)
+    {
+        var snapshot = View;
+        if (snapshot.Models.FirstOrDefault(model => model.Id == target.Id) is not { } current)
+            return [];
+        return RequiredReleases(snapshot, current, current.Model.Operations.FirstOrDefault())
+            .Prepend(current).Where(CanRefreshOccupancy).ToArray();
+    }
+
+    private bool CanRefreshOccupancy(Deployment model) => !model.Busy &&
+        model.Model.Instances.Any(instance => instance.Busy) && !WorkInProgress(model.EndpointId) &&
+        !uncertainModels.Values.Contains(model.EndpointId);
+
+    // Call under the operation gate. Native busy is an observation, not a permanent
+    // reservation: re-observe the actual blocker without discarding ownership fences.
+    private async Task RefreshCachedOccupancyAsync(IEnumerable<Deployment> candidates, CancellationToken cancellation,
+        bool coalesce = false)
+    {
+        foreach (var endpoint in candidates.Where(CanRefreshOccupancy).Select(model => model.EndpointId).Distinct())
+        {
+            var now = clock.GetTimestamp();
+            if (coalesce && routingRefreshes.TryGetValue(endpoint, out var previous) &&
+                clock.GetElapsedTime(previous, now) < ProviderLimits.RefreshCoalesceInterval)
+                continue;
+            if (coalesce) routingRefreshes[endpoint] = now;
+            await RefreshOneAsync(endpoint, cancellation);
         }
     }
 
@@ -493,6 +518,11 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         try
         {
             var model = Find(id);
+            if (!load)
+            {
+                await RefreshCachedOccupancyAsync([model], cancellation);
+                model = Find(id);
+            }
             target = model;
             if (scheduled && resources?.ForcedBenchmarkHoldsServing == true)
                 throw new ProviderFailure(503, ResourceProtection.ForcedBenchmarkWait, capacityWait: true);
@@ -532,7 +562,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
             }
             else if (!switching)
                 CheckStartupWork(model, View, load: false);
-            if (!load && (model.Busy || model.Model.Instances.Any(instance => instance.Busy)) || load && HasUnsettledWork(endpoint))
+            if (!load && (model.Busy || model.Model.Instances.Any(instance => instance.Busy)) || HasUnsettledWork(endpoint))
                 throw new ProviderFailure(409, "Work on this provider must settle before changing model state.", capacityWait: true);
             if (load && resources is not null)
             {
@@ -752,6 +782,7 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
         await PrepareExclusiveAsync(target, displaced, cancellation, loading);
         while (true)
         {
+            await RefreshCachedOccupancyAsync(OccupancyRefreshCandidates(target), cancellation);
             var snapshot = View;
             if (preserveMode && NeedsModeSwitch(snapshot, target))
                 throw new ProviderFailure(503, ModeSwitchWait, capacityWait: true, code: BenchmarkModeSwitch);
@@ -1156,7 +1187,16 @@ internal sealed partial class ProviderCatalog(string directory, ResourceProtecti
             if (adapter is StrataAdapter strata)
                 strata.Touch();
             reservation?.Complete(settled);
-            if (!settled)
+            if (settled)
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(400));
+                try
+                {
+                    await RefreshCachedOccupancyAsync(View.Models.Where(item => item.Id == model.Id), timeout.Token);
+                }
+                catch (OperationCanceledException) when (timeout.IsCancellationRequested) { SignalRefresh(model.EndpointId); }
+            }
+            else
             {
                 uncertainModels[model.Id] = model.EndpointId;
                 Publish();
